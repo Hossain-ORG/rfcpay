@@ -36,6 +36,8 @@ export const createPaymentSchema = z.object({
   returnUrl: httpUrl.optional(),
 });
 
+export const testPaymentSchema = createPaymentSchema.pick({ amount: true, method: true, senderNumber: true });
+
 const trxId = z
   .string()
   .trim()

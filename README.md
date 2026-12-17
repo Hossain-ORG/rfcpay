@@ -41,6 +41,7 @@ pass `X-Forwarded-For` and keep `proxy_buffering off` for the `/events` routes.
 | `GET /api/payments/[id]/events` | SSE stream: `status` event on connect and on every change |
 | `POST /api/payments/verify` | `{ paymentId, trxId, senderNumber? }` quick verify. Error `code`s: `TRX_NOT_FOUND` (retryable), `TRX_ALREADY_USED`, `AMOUNT_MISMATCH`, `METHOD_MISMATCH`, `SENDER_MISMATCH`, `PAYMENT_EXPIRED`, `ALREADY_PAID`, `TRX_TOO_OLD` (SMS over 24h older than the order), `RATE_LIMITED` (15/min) |
 | `GET /api/admin/payments/[id]` · `POST …/approve` · `POST …/webhook` | Admin: details, manual approval `{ trxId, note? }`, resend webhook |
+| `POST /api/admin/payments` | Admin: open a test order `{ method, amount, senderNumber }` (**Payments → Test order**). No webhook is sent. |
 | `PUT/DELETE /api/admin/wallets/[id]/qr` | Admin: upload (raw PNG/JPG/WebP, max 1 MB) or remove a QR image |
 | `POST /api/sms/ingest` | Android app → server. Signed. Body `{ rawMessage, senderId, receivedAt, deviceId }` |
 | `GET /api/admin/overview` · `GET/PUT /api/admin/settings` · `POST /api/admin/simulate-sms` | Admin console data, runtime MFS number & TTL settings, and signed SMS simulator (basic-auth protected) |

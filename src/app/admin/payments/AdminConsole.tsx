@@ -38,6 +38,7 @@ import {
 import { ProviderLogo, ProviderPill } from "@/components/ProviderLogo";
 import { DashboardDatePicker, type DashPeriod } from "@/components/admin/DashboardDatePicker";
 import { PaymentDetailsModal } from "@/components/admin/PaymentDetailsModal";
+import { TestOrderButton } from "@/components/admin/TestOrderButton";
 import { WalletQrCell } from "@/components/admin/WalletQrCell";
 import { SectionScaffold, StatGlowGrid, type StatCardItem } from "@/components/admin/SectionScaffold";
 import { fmtDigits } from "@/lib/utils";
@@ -2350,6 +2351,7 @@ export default function AdminConsole({
                   ? "সব ওয়েবসাইট থেকে আসা পেমেন্ট সেশন, TrxID এবং ভেরিফিকেশন স্ট্যাটাস।"
                   : "Every payment session across all connected websites, TrxIDs, and verification status."
               }
+              action={<TestOrderButton lang={lang} />}
               stats={[
                 {
                   label: lang === "bn" ? "মোট ভেরিফাইড" : "Verified Paid",
