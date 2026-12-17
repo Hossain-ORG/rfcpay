@@ -101,7 +101,7 @@ export function TestOrderButton({ lang }: { lang: "en" | "bn" }) {
             </Button>
             {created ? (
               <Button asChild>
-                <a href={`/pay/${created.paymentId}`} target="_blank" rel="noreferrer">
+                <a href={`/pay/${created.paymentId}`}>
                   <ExternalLink className="h-4 w-4" />
                   {t("চেকআউট পেজ খুলুন", "Open checkout page")}
                 </a>
@@ -123,7 +123,7 @@ export function TestOrderButton({ lang }: { lang: "en" | "bn" }) {
                 `Send exactly ৳${form.amount} by ${method} Send Money from ${form.senderNumber} to ${created.receiverNumber}.`,
               )}
             </li>
-            <li>{t("SMS এলে পেজটি নিজে থেকেই Paid হবে।", "The page turns Paid by itself when the SMS arrives.")}</li>
+            <li>{t("SMS এলে পেজটি নিজে থেকেই Paid হবে, তারপর এখানে ফিরে আসবে।", "The page turns Paid by itself when the SMS arrives, then returns here.")}</li>
           </ol>
         ) : (
           <form id="test-order-form" onSubmit={submit} className="space-y-4" noValidate>

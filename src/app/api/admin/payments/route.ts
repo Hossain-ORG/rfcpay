@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { jsonError, readJson } from "@/lib/http";
+import { appBaseUrl } from "@/lib/payments/config";
 import { PaymentError } from "@/lib/payments/matcher";
 import { getPaymentSettings } from "@/lib/payments/settings";
 import { testPaymentSchema } from "@/lib/payments/validation";
@@ -24,6 +25,8 @@ export async function POST(req: Request) {
     const settings = await getPaymentSettings();
     const now = new Date();
     const expiresAt = new Date(now.getTime() + settings.paymentTtlMinutes * 60_000);
+    // Back to the admin address in use, even if APP_URL is wrong.
+    const returnUrl = `${req.headers.get("origin") ?? appBaseUrl(req.url)}/admin/payments`;
     const data = {
       websiteId: null,
       method: input.method,
@@ -38,12 +41,12 @@ export async function POST(req: Request) {
       orderBy: { createdAt: "asc" },
     });
     if (open) {
-      const extended = await prisma.payment.updateMany({ where: { id: open.id, status: "PENDING" }, data: { expiresAt } });
+      const extended = await prisma.payment.updateMany({ where: { id: open.id, status: "PENDING" }, data: { expiresAt, returnUrl } });
       if (extended.count === 1) return NextResponse.json({ paymentId: open.id, orderId: open.orderId, receiverNumber });
     }
 
     const payment = await prisma.payment.create({
-      data: { ...data, orderId: `${TEST_PREFIX}${now.getTime().toString(36).toUpperCase()}`, customerName: "Test", expiresAt },
+      data: { ...data, orderId: `${TEST_PREFIX}${now.getTime().toString(36).toUpperCase()}`, customerName: "Test", returnUrl, expiresAt },
     });
     emitAdminUpdate("payment", payment.id, {
       titleEn: "Test Order Created",
