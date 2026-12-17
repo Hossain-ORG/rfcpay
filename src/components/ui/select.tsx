@@ -17,6 +17,8 @@ const SelectTrigger = React.forwardRef<
     ref={ref}
     className={cn(
       "flex h-10 w-full items-center justify-between whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-foreground shadow-sm ring-offset-background placeholder:text-slate-400 focus:border-[#0a7cff] focus:outline-none focus:ring-2 focus:ring-[#0a7cff]/25 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700/80 dark:bg-[#131c31] dark:text-slate-100 [&>span]:line-clamp-1",
+      // Radix fills the label in only after hydration; until then show a placeholder bar.
+      "[&>span:empty]:h-3 [&>span:empty]:w-20 [&>span:empty]:animate-pulse [&>span:empty]:rounded [&>span:empty]:bg-slate-400/25",
       className,
     )}
     {...props}

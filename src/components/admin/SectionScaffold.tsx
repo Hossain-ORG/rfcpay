@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { PaginationBar } from "@/components/ui/pagination-bar";
-import { Skeleton } from "@/components/ui/skeleton";
+import { SkeletonText } from "@/components/ui/skeleton";
 import { fmtDigits } from "@/lib/utils";
 
 export type StatTone = "emerald" | "amber" | "rose" | "cyan" | "blue" | "bkash" | "nagad" | "rocket";
@@ -85,19 +85,12 @@ export function StatGlowGrid({
                 {item.icon}
               </div>
             </div>
-            {loading ? (
-              <>
-                <Skeleton className="mt-2 h-6 w-16" />
-                <Skeleton className="mt-1.5 h-3 w-24" />
-              </>
-            ) : (
-              <>
-                <div className="font-digits mt-1 text-xl font-extrabold leading-tight tracking-tight text-foreground">
-                  {fmtDigits(item.value, lang)}
-                </div>
-                <div className="mt-0.5 text-[11px] text-muted-foreground">{fmtDigits(item.sub, lang)}</div>
-              </>
-            )}
+            <div className="font-digits mt-1 text-xl font-extrabold leading-tight tracking-tight text-foreground">
+              {loading ? <SkeletonText className="w-16" /> : fmtDigits(item.value, lang)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-muted-foreground">
+              {loading ? <SkeletonText className="w-24" /> : fmtDigits(item.sub, lang)}
+            </div>
             <div className={`absolute bottom-0 left-0 right-0 h-[1px] bg-gradient-to-r ${s.bar}`} />
           </div>
         );
@@ -111,6 +104,7 @@ interface SectionScaffoldProps {
   title: string;
   subtitle: string;
   lang?: "en" | "bn";
+  /** Stat cards show placeholders. The table inside draws its own with TableSkeletonRows. */
   loading?: boolean;
   action?: React.ReactNode;
   stats: StatCardItem[];
@@ -161,26 +155,15 @@ export function SectionScaffold({
 
       {/* Unified Table + Pagination Card */}
       <div className="overflow-hidden rounded-2xl border border-border/70 bg-card shadow-sm [&>div:first-child]:rounded-none [&>div:first-child]:border-0 [&>div:first-child]:shadow-none">
-        {loading ? (
-          <div className="space-y-3 p-4">
-            <Skeleton className="h-9 w-full rounded-lg" />
-            {Array.from({ length: 5 }).map((_, idx) => (
-              <Skeleton key={idx} className="h-11 w-full rounded-lg" />
-            ))}
-          </div>
-        ) : (
-          <>
-            {children}
-            {pagination && (
-              <PaginationBar
-                page={pagination.page}
-                pageSize={pagination.pageSize}
-                total={pagination.total}
-                lang={pagination.lang}
-                onPageChange={pagination.onPageChange}
-              />
-            )}
-          </>
+        {children}
+        {pagination && (
+          <PaginationBar
+            page={pagination.page}
+            pageSize={pagination.pageSize}
+            total={pagination.total}
+            lang={pagination.lang}
+            onPageChange={pagination.onPageChange}
+          />
         )}
       </div>
     </div>

@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Skeleton, SkeletonText } from "@/components/ui/skeleton";
 import type { DeliveryDTO, PaymentDTO, SmsLogDTO } from "@/lib/payments/serialize";
 import { approvePaymentSchema } from "@/lib/payments/validation";
 
@@ -39,10 +40,13 @@ async function call(url: string, method: "GET" | "POST", body?: unknown) {
 /** One payment: manual approval while unpaid, webhook history and resend once paid. */
 export function PaymentDetailsModal({
   paymentId,
+  paid,
   lang,
   onClose,
 }: {
   paymentId: string | null;
+  /** What the list says, so the placeholder has the right shape before the details arrive. */
+  paid: boolean;
   lang: "en" | "bn";
   onClose: () => void;
 }) {
@@ -114,6 +118,7 @@ export function PaymentDetailsModal({
 
   const time = (iso: string) => new Date(iso).toLocaleString(lang === "bn" ? "bn-BD" : "en-GB");
   const p = details?.payment;
+  const loading = !!paymentId && !details;
   const unpaid = !!p && p.status !== "paid";
   const picked = details?.suggestions.find((s) => s.trxId === trxId.trim().toUpperCase());
 
@@ -121,15 +126,22 @@ export function PaymentDetailsModal({
     <AppModal
       open={!!paymentId}
       onOpenChange={(open) => !open && onClose()}
-      title={p ? `${t("অর্ডার", "Order")} ${p.orderId}` : t("লোড হচ্ছে…", "Loading…")}
-      description={p ? `৳${p.amount} · ${p.method} · ${p.senderNumber} → ${p.receiverNumber ?? "—"}` : undefined}
+      title={
+        p ? `${t("অর্ডার", "Order")} ${p.orderId}` : (
+          <>
+            <span className="sr-only">{t("লোড হচ্ছে…", "Loading…")}</span>
+            <SkeletonText className="w-44" />
+          </>
+        )
+      }
+      description={p ? `৳${p.amount} · ${p.method} · ${p.senderNumber} → ${p.receiverNumber ?? "—"}` : <SkeletonText className="w-64" />}
       footer={
         <>
           <Button type="button" variant="outline" onClick={onClose}>
             {t("বন্ধ করুন", "Close")}
           </Button>
-          {unpaid && (
-            <Button type="submit" form="approve-payment-form" loading={busy}>
+          {(unpaid || (loading && !paid)) && (
+            <Button type="submit" form="approve-payment-form" loading={busy} disabled={loading || busy}>
               {!busy && <Check className="h-4 w-4" />}
               {t("টাকা পেয়েছি", "Money received")}
             </Button>
@@ -143,6 +155,32 @@ export function PaymentDetailsModal({
         </>
       }
     >
+      {loading &&
+        (paid ? (
+          <div className="space-y-4 text-sm">
+            <div className="space-y-1">
+              <div>TrxID: <SkeletonText className="w-24" /></div>
+              <div><SkeletonText className="w-56" /></div>
+            </div>
+            <div className="space-y-2">
+              <Label>{t("ওয়েবহুকের ইতিহাস", "Webhook history")}</Label>
+              <div className="rounded-lg border px-3 py-2 text-xs">
+                <div><SkeletonText className="w-72" /></div>
+                <div className="mt-1"><SkeletonText className="w-48" /></div>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {["TrxID *", t("নোট", "Note")].map((label) => (
+              <div key={label} className="space-y-1.5">
+                <Label>{label}</Label>
+                <Skeleton className="h-10 w-full rounded-xl" />
+              </div>
+            ))}
+          </div>
+        ))}
+
       {details && unpaid && (
         <form id="approve-payment-form" onSubmit={approve} className="space-y-4" noValidate>
           {details.suggestions.length > 0 && (

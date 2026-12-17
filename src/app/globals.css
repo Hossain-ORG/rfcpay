@@ -100,7 +100,8 @@ html:has(.ck-dark) { --sb-page: #0a0f1c; }
 ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background: var(--sb-thumb) content-box; }
 ::-webkit-scrollbar-thumb:hover { background: var(--sb-hover) content-box; }
 ::-webkit-scrollbar-button { display: none; }
-html::-webkit-scrollbar-track { background: var(--sb-page); }
+/* Browsers take the page scrollbar from <body> when it matches a rule above. */
+html::-webkit-scrollbar-track, body::-webkit-scrollbar-track { background: var(--sb-page); }
 /* Firefox. Not for the others: these properties would switch off the rules above. */
 @supports not selector(::-webkit-scrollbar) {
   * { scrollbar-width: thin; scrollbar-color: var(--sb-thumb) transparent; }

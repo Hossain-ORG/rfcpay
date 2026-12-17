@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
 import type { BrandSettings } from "@/lib/payments/brand";
 import { brandSchema, extractFieldErrors, type BrandInput } from "@/lib/payments/validation";
 
@@ -26,7 +27,7 @@ export function BrandSettingsCard({ lang }: { lang: "en" | "bn" }) {
   const [form, setForm] = useState(EMPTY);
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState<"load" | "save" | "logo" | null>("load");
+  const [busy, setBusy] = useState<"load" | "failed" | "save" | "logo" | null>("load");
 
   function show({ logoUrl, ...fields }: BrandSettings) {
     setForm(fields);
@@ -41,7 +42,10 @@ export function BrandSettingsCard({ lang }: { lang: "en" | "bn" }) {
         setBusy(null);
       })
       // Stays disabled: saving an empty form would wipe the stored contacts.
-      .catch(() => toast.error("চেকআউট সেটিংস লোড করা যায়নি / Could not load checkout settings"));
+      .catch(() => {
+        setBusy("failed");
+        toast.error("চেকআউট সেটিংস লোড করা যায়নি / Could not load checkout settings");
+      });
   }, []);
 
   async function save(e: React.FormEvent) {
@@ -95,18 +99,21 @@ export function BrandSettingsCard({ lang }: { lang: "en" | "bn" }) {
   const field = (key: keyof BrandInput, label: string, placeholder: string) => (
     <div className="space-y-1.5">
       <Label htmlFor={`brand-${key}`}>{label}</Label>
-      <Input
-        id={`brand-${key}`}
-        value={form[key]}
-        placeholder={placeholder}
-        maxLength={100}
-        disabled={busy === "load"}
-        className={errors[key] ? "input-invalid" : ""}
-        onChange={(e) => {
-          setForm({ ...form, [key]: e.target.value });
-          setErrors({ ...errors, [key]: "" });
-        }}
-      />
+      <div className="relative">
+        <Input
+          id={`brand-${key}`}
+          value={form[key]}
+          placeholder={busy === "load" ? "" : placeholder}
+          maxLength={100}
+          disabled={busy === "load" || busy === "failed"}
+          className={errors[key] ? "input-invalid" : ""}
+          onChange={(e) => {
+            setForm({ ...form, [key]: e.target.value });
+            setErrors({ ...errors, [key]: "" });
+          }}
+        />
+        {busy === "load" && <Skeleton className="absolute left-3 top-1/2 h-3 w-28 -translate-y-1/2" />}
+      </div>
       {errors[key] && <p className="field-error">{errors[key]}</p>}
     </div>
   );
@@ -125,12 +132,16 @@ export function BrandSettingsCard({ lang }: { lang: "en" | "bn" }) {
       <CardContent>
         <form onSubmit={save} className="space-y-4" noValidate>
           <div className="flex flex-wrap items-center gap-3">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={logoUrl ?? "/mini-logo.png"}
-              alt={t("লোগো", "Logo")}
-              className="h-14 min-w-14 max-w-36 rounded-xl border bg-white object-contain p-1"
-            />
+            {busy === "load" ? (
+              <Skeleton className="h-14 w-14 rounded-xl" />
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={logoUrl ?? "/mini-logo.png"}
+                alt={t("লোগো", "Logo")}
+                className="h-14 min-w-14 max-w-36 rounded-xl border bg-white object-contain p-1"
+              />
+            )}
             <input
               ref={fileInput}
               type="file"

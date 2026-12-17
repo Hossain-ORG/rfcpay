@@ -52,6 +52,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Skeleton, SkeletonText, TableSkeletonRows } from "@/components/ui/skeleton";
 import {
   Select,
   SelectContent,
@@ -457,6 +458,7 @@ export default function AdminConsole({
     updatedAt: null as string | null,
   });
   const [settingsErrors, setSettingsErrors] = useState<Record<string, string>>({});
+  const [settingsLoading, setSettingsLoading] = useState(true);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [timingModalOpen, setTimingModalOpen] = useState(false);
   const [liveModalOpen, setLiveModalOpen] = useState(false);
@@ -546,7 +548,8 @@ export default function AdminConsole({
           updatedAt: d.settings.updatedAt ?? null,
         });
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => setSettingsLoading(false));
   }, [isLogin]);
 
   useEffect(() => {
@@ -1505,8 +1508,14 @@ export default function AdminConsole({
                       </CardDescription>
                     </div>
                     <Badge variant="outline" className="font-digits text-xs">
-                      ৳{fmtDigits(dashData.paidVolume.toFixed(0), lang)} · {fmtDigits(dashData.paidCount, lang)}{" "}
-                      {lang === "bn" ? "টি" : "orders"}
+                      {initialLoading ? (
+                        <SkeletonText />
+                      ) : (
+                        <>
+                          ৳{fmtDigits(dashData.paidVolume.toFixed(0), lang)} · {fmtDigits(dashData.paidCount, lang)}{" "}
+                          {lang === "bn" ? "টি" : "orders"}
+                        </>
+                      )}
                     </Badge>
                   </CardHeader>
                   <CardContent>
@@ -1521,12 +1530,18 @@ export default function AdminConsole({
                             onMouseLeave={() => setHoveredBar(null)}
                             className="group relative flex h-full flex-1 flex-col items-center justify-end"
                           >
-                            {isHovered && (
+                            {isHovered && !initialLoading && (
                               <div className="font-digits pointer-events-none absolute -top-2 z-20 whitespace-nowrap rounded-lg border bg-popover px-2 py-1 text-[11px] font-semibold text-popover-foreground shadow-md">
                                 ৳{fmtDigits(b.amount.toFixed(0), lang)} · {fmtDigits(b.count, lang)}{" "}
                                 {lang === "bn" ? "টি" : "tx"}
                               </div>
                             )}
+                            {initialLoading ? (
+                              <Skeleton
+                                className="w-full max-w-[26px] rounded-b-none rounded-t-md"
+                                style={{ height: `${[35, 60, 45, 80, 55, 70, 40][idx % 7]}%` }}
+                              />
+                            ) : (
                             <div
                               style={{ height: `${pct}%` }}
                               className={`w-full max-w-[26px] rounded-t-md transition-all duration-200 ${
@@ -1535,6 +1550,7 @@ export default function AdminConsole({
                                   : "bg-muted-foreground/20"
                               }`}
                             />
+                            )}
                             <span className="font-digits absolute -bottom-5 text-[10px] text-muted-foreground">
                               {dashData.buckets.length > 16 && idx % 3 !== 0 ? "" : fmtDigits(b.label, lang)}
                             </span>
@@ -1558,8 +1574,8 @@ export default function AdminConsole({
                   <CardContent className="space-y-4">
                     <div className="flex items-center justify-center py-1">
                       <div className="relative flex h-32 w-32 items-center justify-center">
-                        <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90">
-                          <circle cx="50" cy="50" r="38" fill="none" stroke="currentColor" strokeWidth="12" className="text-muted/30" />
+                        <svg viewBox="0 0 100 100" className={`h-full w-full -rotate-90 ${initialLoading ? "animate-pulse motion-reduce:animate-none" : ""}`}>
+                          <circle cx="50" cy="50" r="38" fill="none" stroke="currentColor" strokeWidth="12" className={initialLoading ? "text-slate-400/25" : "text-muted/30"} />
                           {(() => {
                             const circ = 2 * Math.PI * 38;
                             let offset = 0;
@@ -1587,7 +1603,7 @@ export default function AdminConsole({
                         </svg>
                         <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
                           <span className="font-digits text-sm font-bold">
-                            ৳{fmtDigits(dashData.paidVolume.toFixed(0), lang)}
+                            {initialLoading ? <SkeletonText className="w-10" /> : `৳${fmtDigits(dashData.paidVolume.toFixed(0), lang)}`}
                           </span>
                           <span className="text-[10px] text-muted-foreground">
                             {lang === "bn" ? "মোট ভলিউম" : "Total"}
@@ -1607,7 +1623,11 @@ export default function AdminConsole({
                               {providerLabel(item.method)}
                             </span>
                             <span className="font-digits text-muted-foreground">
-                              ৳{fmtDigits(item.amount.toFixed(0), lang)} ({fmtDigits(item.pct, lang)}%)
+                              {initialLoading ? (
+                                <SkeletonText className="w-16" />
+                              ) : (
+                                `৳${fmtDigits(item.amount.toFixed(0), lang)} (${fmtDigits(item.pct, lang)}%)`
+                              )}
                             </span>
                           </div>
                           <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted/40">
@@ -1677,7 +1697,8 @@ export default function AdminConsole({
                             </TableCell>
                           </TableRow>
                         ))}
-                        {dashboard.recentPayments.length === 0 && (
+                        {initialLoading && <TableSkeletonRows columns={["siteWithSub", "pill", "short", "badge", "icon"]} rows={5} />}
+                        {!initialLoading && dashboard.recentPayments.length === 0 && (
                           <TableRow>
                             <TableCell colSpan={5} className="py-6 text-center text-muted-foreground">
                               {lang === "bn" ? "এই সময়ে কোনো পেমেন্ট নেই।" : "No payments in this period."}
@@ -1719,7 +1740,8 @@ export default function AdminConsole({
                             <TableCell className="font-digits text-sm text-muted-foreground">{s.trxId ?? "—"}</TableCell>
                           </TableRow>
                         ))}
-                        {dashboard.recentSms.length === 0 && (
+                        {initialLoading && <TableSkeletonRows columns={["text", "badge", "short", "text"]} rows={5} />}
+                        {!initialLoading && dashboard.recentSms.length === 0 && (
                           <TableRow>
                             <TableCell colSpan={4} className="py-6 text-center text-muted-foreground">
                               {lang === "bn" ? "এই সময়ে কোনো এসএমএস লগ নেই।" : "No SMS logs in this period."}
@@ -1826,7 +1848,8 @@ export default function AdminConsole({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {pagedWebsites.length === 0 && (
+                    {initialLoading && <TableSkeletonRows columns={["siteWithSub", "text", "long", "short", "badge", "icon"]} />}
+                    {!initialLoading && pagedWebsites.length === 0 && (
                       <TableRow>
                         <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
                           {lang === "bn" ? "এখনো কোনো API Key তৈরি করা হয়নি।" : "No API keys generated yet."}
@@ -2165,7 +2188,8 @@ export default function AdminConsole({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {pagedWallets.length === 0 && (
+                    {initialLoading && <TableSkeletonRows columns={["time", "pill", "text", "text", "pill", "badge", "icons"]} />}
+                    {!initialLoading && pagedWallets.length === 0 && (
                       <TableRow>
                         <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
                           {lang === "bn" ? "কোনো নম্বর যোগ করা হয়নি।" : "No wallets added yet. Fallback Settings will be used."}
@@ -2464,7 +2488,8 @@ export default function AdminConsole({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {pagedPayments.length === 0 && (
+                  {initialLoading && <TableSkeletonRows columns={["time", "site", "text", "short", "short", "long", "badge", "text", "buttonAndIcon"]} />}
+                  {!initialLoading && pagedPayments.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={9} className="py-8 text-center text-muted-foreground">
                         {lang === "bn" ? "কোনো লেনদেন পাওয়া যায়নি।" : "No payments found."}
@@ -2522,6 +2547,7 @@ export default function AdminConsole({
 
           <PaymentDetailsModal
             paymentId={detailsId}
+            paid={[...payments, ...dashboard.recentPayments].some((p) => p.id === detailsId && p.status === "paid")}
             lang={lang}
             onClose={() => {
               setDetailsId(null);
@@ -2643,7 +2669,8 @@ export default function AdminConsole({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {pagedSmsLogs.length === 0 && (
+                  {initialLoading && <TableSkeletonRows columns={["time", "text", "badge", "short", "short", "text", "text", "text", "iconButton"]} />}
+                  {!initialLoading && pagedSmsLogs.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={9} className="py-8 text-center text-muted-foreground">
                         {lang === "bn" ? "এখনো কোনো এসএমএস লগ নেই।" : "No SMS logs yet."}
@@ -2717,9 +2744,13 @@ export default function AdminConsole({
                       </CardDescription>
                     </div>
                     <Badge variant="outline" className="font-digits text-xs">
-                      {settings.source === "database"
-                        ? lang === "bn" ? "ডাটাবেজ" : "Database"
-                        : lang === "bn" ? ".env ডিফল্ট" : ".env defaults"}
+                      {settingsLoading ? (
+                        <SkeletonText className="w-14" />
+                      ) : settings.source === "database" ? (
+                        lang === "bn" ? "ডাটাবেজ" : "Database"
+                      ) : (
+                        lang === "bn" ? ".env ডিফল্ট" : ".env defaults"
+                      )}
                     </Badge>
                   </CardHeader>
                   <CardContent className="space-y-4">
@@ -2729,7 +2760,11 @@ export default function AdminConsole({
                           {lang === "bn" ? "পেমেন্টের মেয়াদ" : "Payment Expiry"}
                         </div>
                         <div className="font-digits mt-1 text-lg font-semibold">
-                          {fmtDigits(settings.paymentTtlMinutes, lang)} {lang === "bn" ? "মিনিট" : "min"}
+                          {settingsLoading ? (
+                            <SkeletonText />
+                          ) : (
+                            `${fmtDigits(settings.paymentTtlMinutes, lang)} ${lang === "bn" ? "মিনিট" : "min"}`
+                          )}
                         </div>
                       </div>
                       <div className="rounded-xl border border-border bg-muted/20 px-4 py-3">
@@ -2737,19 +2772,26 @@ export default function AdminConsole({
                           {lang === "bn" ? "অটো-ম্যাচ সময়সীমা" : "Auto-Match Window"}
                         </div>
                         <div className="font-digits mt-1 text-lg font-semibold">
-                          {fmtDigits(settings.matchWindowMinutes, lang)} {lang === "bn" ? "মিনিট" : "min"}
+                          {settingsLoading ? (
+                            <SkeletonText />
+                          ) : (
+                            `${fmtDigits(settings.matchWindowMinutes, lang)} ${lang === "bn" ? "মিনিট" : "min"}`
+                          )}
                         </div>
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                       <span className="font-digits text-xs text-muted-foreground">
-                        {settings.updatedAt
+                        {settingsLoading
+                          ? <SkeletonText className="w-44" />
+                          : settings.updatedAt
                           ? `${lang === "bn" ? "সর্বশেষ আপডেট:" : "Last updated:"} ${fmtTime(settings.updatedAt, lang)}`
                           : lang === "bn" ? "এখনো সেভ করা হয়নি" : "Using default configuration"}
                       </span>
                       <Button
                         type="button"
+                        disabled={settingsLoading}
                         onClick={() => {
                           setSettingsErrors({});
                           setTimingModalOpen(true);
