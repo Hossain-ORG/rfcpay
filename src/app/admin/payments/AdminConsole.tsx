@@ -1660,7 +1660,7 @@ export default function AdminConsole({
                             </TableCell>
                             <TableCell className="text-right">
                               <a
-                                href={`/pay/${p.id}`}
+                                href={`/pay/${p.id}?theme=${resolvedTheme}`}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="inline-flex items-center justify-center p-1 text-blue-500 transition-colors hover:text-blue-400"
@@ -2510,7 +2510,7 @@ export default function AdminConsole({
                               : lang === "bn" ? "অনুমোদন" : "Approve"}
                           </Button>
                           <a
-                            href={`/pay/${p.id}`}
+                            href={`/pay/${p.id}?theme=${resolvedTheme}`}
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex items-center justify-center p-1 text-blue-500 transition-colors hover:text-blue-400"
