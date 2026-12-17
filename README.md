@@ -25,6 +25,9 @@ npm test                      # parser unit tests
 
 Upload QR images in **Admin → Wallets**. Then create an API key in **Admin → API Keys & Brands**.
 
+Live test server: https://rfcpay.onrender.com (set `APP_URL` to this address in Render → Environment, because checkout
+links are built from it). `/` opens the dashboard, or the login page when signed out.
+
 Run it as **one long-lived Node process** (VPS + `npm run build && npm start`). Live updates and rate limits
 live in process memory, so serverless hosts (Vercel) or several instances would miss events. Behind nginx,
 pass `X-Forwarded-For` and keep `proxy_buffering off` for the `/events` routes.
