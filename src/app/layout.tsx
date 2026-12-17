@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Anek_Bangla, Hind_Siliguri, JetBrains_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import NextTopLoader from "nextjs-toploader";
 import { Toaster } from "sonner";
 import "./globals.css";
@@ -16,6 +17,17 @@ const anekBangla = Anek_Bangla({
   weight: ["400", "500", "600", "700", "800"],
   variable: "--font-anek",
   display: "swap",
+});
+
+// Only the digits (English and Bangla) and ৳. First in the font stacks, so every number uses Anek Bangla.
+const anekDigits = localFont({
+  src: "./fonts/anek-bangla-digits.woff2",
+  weight: "400 800",
+  variable: "--font-digits",
+  display: "swap",
+  // The automatic Arial fallback would cover all letters too.
+  adjustFontFallback: false,
+  declarations: [{ prop: "unicode-range", value: "U+30-39, U+9E6-9EF, U+9F3" }],
 });
 
 const mono = JetBrains_Mono({
@@ -37,7 +49,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="bn" className={`${hindSiliguri.variable} ${anekBangla.variable} ${mono.variable}`} suppressHydrationWarning>
+    <html lang="bn" className={`${hindSiliguri.variable} ${anekBangla.variable} ${mono.variable} ${anekDigits.variable}`} suppressHydrationWarning>
       <head>
         <script
           dangerouslySetInnerHTML={{

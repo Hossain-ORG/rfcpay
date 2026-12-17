@@ -92,7 +92,7 @@
 html, body { margin: 0; padding: 0; min-height: 100%; }
 
 body {
-  font-family: var(--font-bn), "Hind Siliguri", var(--font-anek), "Anek Bangla", "familyanekDigits", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-digits), var(--font-bn), "Hind Siliguri", var(--font-anek), "Anek Bangla", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   background:
     radial-gradient(900px 420px at 15% -10%, rgba(79, 70, 229, 0.08), transparent 60%),
     radial-gradient(700px 380px at 90% -5%, rgba(226, 19, 110, 0.05), transparent 55%),
@@ -104,11 +104,11 @@ body {
 }
 
 .font-bn {
-  font-family: var(--font-bn), "Hind Siliguri", "Noto Sans Bengali", sans-serif;
+  font-family: var(--font-digits), var(--font-bn), "Hind Siliguri", "Noto Sans Bengali", sans-serif;
 }
 
 .font-digits, .timer, .amount-big, .stat-value {
-  font-family: "familyanekDigits", var(--font-anek), "Anek Bangla", sans-serif;
+  font-family: var(--font-digits), var(--font-anek), "Anek Bangla", sans-serif;
   font-variant-numeric: tabular-nums;
 }
 
@@ -116,7 +116,7 @@ a { color: var(--brand); text-decoration: none; }
 a:hover { text-decoration: underline; }
 
 code, .mono {
-  font-family: "familyanekDigits", var(--font-anek), "Anek Bangla", var(--font-mono), "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-digits), var(--font-anek), "Anek Bangla", var(--font-mono), "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 .container { max-width: 1240px; margin: 0 auto; padding: 24px 18px 72px; }
@@ -352,7 +352,7 @@ pre.json {
 }
 .kv:last-child { border-bottom: none; }
 .kv .k { color: var(--muted); font-size: 13px; }
-.kv .v { font-weight: 700; font-family: var(--font-mono), ui-monospace, Menlo, Consolas, monospace; font-size: 14px; }
+.kv .v { font-weight: 700; font-family: var(--font-digits), var(--font-anek), "Anek Bangla", sans-serif; font-size: 14px; }
 
 .qr-box { display: flex; justify-content: center; margin: 18px 0; }
 .qr-box img {
