@@ -40,6 +40,7 @@ import { ProviderLogo, ProviderPill } from "@/components/ProviderLogo";
 import { DashboardDatePicker, type DashPeriod } from "@/components/admin/DashboardDatePicker";
 import { BrandSettingsCard } from "@/components/admin/BrandSettingsCard";
 import { PaymentDetailsModal } from "@/components/admin/PaymentDetailsModal";
+import { PaymentSite } from "@/components/admin/PaymentSite";
 import { SmsDetailsModal } from "@/components/admin/SmsDetailsModal";
 import { TestOrderButton } from "@/components/admin/TestOrderButton";
 import { WalletQrCell } from "@/components/admin/WalletQrCell";
@@ -1646,18 +1647,11 @@ export default function AdminConsole({
                         {dashboard.recentPayments.map((p) => (
                           <TableRow key={p.id}>
                             <TableCell>
-                              <div className="site-chip">
-                                {p.websiteLogoUrl ? (
-                                  // eslint-disable-next-line @next/next/no-img-element
-                                  <img src={p.websiteLogoUrl} alt={p.websiteName || ""} className="site-avatar" />
-                                ) : (
-                                  <div className="site-avatar">{(p.websiteName || "D").slice(0, 1).toUpperCase()}</div>
-                                )}
-                                <div>
-                                  <div className="font-medium">{p.websiteName || (lang === "bn" ? "সরাসরি" : "Direct")}</div>
-                                  <div className="font-digits text-xs text-muted-foreground">{p.orderId}</div>
-                                </div>
-                              </div>
+                              <PaymentSite
+                                payment={p}
+                                lang={lang}
+                                sub={<div className="font-digits text-xs text-muted-foreground">{p.orderId}</div>}
+                              />
                             </TableCell>
                             <TableCell><ProviderPill method={p.method as Method} /></TableCell>
                             <TableCell className="font-digits text-sm">৳{fmtDigits(p.amount, lang)}</TableCell>
@@ -2050,7 +2044,7 @@ export default function AdminConsole({
                       <Copy className="h-4 w-4" />
                     )}
                   </button>
-                  <pre className="m-0 max-h-[300px] overflow-auto rounded-xl border border-slate-800 bg-slate-950/90 p-4 pr-12 font-mono text-xs leading-relaxed text-slate-200">{INTEGRATION_SAMPLE}</pre>
+                  <pre className="m-0 max-h-[420px] overflow-auto rounded-xl border border-slate-800 bg-slate-950/90 p-4 pr-12 font-mono text-xs leading-relaxed text-slate-200">{INTEGRATION_SAMPLE}</pre>
                 </div>
               </AppModal>
             </>
@@ -2481,18 +2475,11 @@ export default function AdminConsole({
                     <TableRow key={p.id}>
                       <TableCell className="font-digits text-xs text-muted-foreground">{fmtTime(p.createdAt, lang)}</TableCell>
                       <TableCell>
-                        <div className="site-chip">
-                          {p.websiteLogoUrl ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img src={p.websiteLogoUrl} alt={p.websiteName || ""} className="site-avatar" />
-                          ) : (
-                            <div className="site-avatar">{(p.websiteName || "D").slice(0, 1).toUpperCase()}</div>
-                          )}
-                          <div>
-                            <div className="font-semibold">{p.websiteName || <span className="text-muted-foreground">{lang === "bn" ? "সরাসরি" : "Direct"}</span>}</div>
-                            {p.websiteDomain && <div className="text-xs text-muted-foreground">{p.websiteDomain}</div>}
-                          </div>
-                        </div>
+                        <PaymentSite
+                          payment={p}
+                          lang={lang}
+                          sub={p.websiteDomain && <div className="text-xs text-muted-foreground">{p.websiteDomain}</div>}
+                        />
                       </TableCell>
                       <TableCell className="font-digits text-sm text-muted-foreground">{p.orderId}</TableCell>
                       <TableCell className="text-sm font-medium">{providerLabel(p.method as Method)}</TableCell>

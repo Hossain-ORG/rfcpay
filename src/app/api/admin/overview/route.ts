@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { jsonError } from "@/lib/http";
+import { checkoutBrand } from "@/lib/payments/brand";
 import { qrUploadUrl } from "@/lib/payments/config";
 import { BUCKET_FORMAT, DASH_PERIODS, bdDate, periodRange, type DashRow } from "@/lib/payments/dashboard";
 import { expireAllDue } from "@/lib/payments/matcher";
@@ -12,6 +13,7 @@ import {
   serializeSmsLog,
   serializeWallet,
   serializeWebsite,
+  type PaymentWithWebsite,
 } from "@/lib/payments/serialize";
 
 export const runtime = "nodejs";
@@ -69,6 +71,7 @@ export async function GET(req: Request) {
       recentPayments,
       recentSms,
       qrImages,
+      brand,
     ] = await Promise.all([
       prisma.payment.findMany({
         where: paymentWhere,
@@ -117,7 +120,14 @@ export async function GET(req: Request) {
       }),
       prisma.smsLog.findMany({ where: inRange, orderBy: { createdAt: "desc" }, take: 5 }),
       prisma.qrImage.findMany({ select: { id: true, method: true, number: true } }),
+      checkoutBrand(null),
     ]);
+
+    // A website without its own logo shows the general one, the same as on its checkout page.
+    const paymentRow = (p: PaymentWithWebsite) => {
+      const dto = serializePayment(p);
+      return dto.websiteId ? { ...dto, websiteLogoUrl: dto.websiteLogoUrl || brand.logoUrl } : dto;
+    };
 
     const qrIds = new Map(qrImages.map((q) => [`${q.method}:${q.number}`, q.id]));
 
@@ -135,7 +145,7 @@ export async function GET(req: Request) {
 
     return NextResponse.json(
       {
-        payments: payments.map(serializePayment),
+        payments: payments.map(paymentRow),
         smsLogs: smsLogs.map(serializeSmsLog),
         websites: websites.map(serializeWebsite),
         wallets: wallets.map((w) => {
@@ -155,7 +165,7 @@ export async function GET(req: Request) {
           period: q.period,
           rows: dashRows,
           smsCounts: Object.fromEntries(dashSms.map((c) => [c.status, c._count._all])),
-          recentPayments: recentPayments.map(serializePayment),
+          recentPayments: recentPayments.map(paymentRow),
           recentSms: recentSms.map(serializeSmsLog),
         },
       },

@@ -41,6 +41,9 @@ export const createPaymentSchema = z.object({
   lang: z.enum(["bn", "en"]).optional().catch(undefined),
 });
 
+/** Order IDs made by the admin "Test order" button start with this. */
+export const TEST_ORDER_PREFIX = "TEST-";
+
 export const testPaymentSchema = createPaymentSchema.pick({ amount: true, method: true, senderNumber: true });
 
 const trxId = z

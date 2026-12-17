@@ -5,14 +5,12 @@ import { jsonError, readJson } from "@/lib/http";
 import { appBaseUrl } from "@/lib/payments/config";
 import { PaymentError } from "@/lib/payments/matcher";
 import { getPaymentSettings } from "@/lib/payments/settings";
-import { testPaymentSchema } from "@/lib/payments/validation";
+import { TEST_ORDER_PREFIX, testPaymentSchema } from "@/lib/payments/validation";
 import { resolveReceiverNumber } from "@/lib/payments/wallets";
 import { emitAdminUpdate } from "@/lib/realtime/bus";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const TEST_PREFIX = "TEST-";
 
 /** Admin-only: opens a real checkout session that belongs to no website, so no webhook is sent. */
 export async function POST(req: Request) {
@@ -37,7 +35,7 @@ export async function POST(req: Request) {
 
     // Reuse an identical open test order. With two, the SMS could pay the one nobody is looking at.
     const open = await prisma.payment.findFirst({
-      where: { ...data, orderId: { startsWith: TEST_PREFIX }, status: "PENDING", expiresAt: { gt: now } },
+      where: { ...data, orderId: { startsWith: TEST_ORDER_PREFIX }, status: "PENDING", expiresAt: { gt: now } },
       orderBy: { createdAt: "asc" },
     });
     if (open) {
@@ -46,7 +44,7 @@ export async function POST(req: Request) {
     }
 
     const payment = await prisma.payment.create({
-      data: { ...data, orderId: `${TEST_PREFIX}${now.getTime().toString(36).toUpperCase()}`, customerName: "Test", returnUrl, expiresAt },
+      data: { ...data, orderId: `${TEST_ORDER_PREFIX}${now.getTime().toString(36).toUpperCase()}`, customerName: "Test", returnUrl, expiresAt },
     });
     emitAdminUpdate("payment", payment.id, {
       titleEn: "Test Order Created",
