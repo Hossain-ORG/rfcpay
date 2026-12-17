@@ -1,0 +1,45 @@
+{
+  "name": "mfs-payment",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "prisma generate && next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:studio": "prisma studio",
+    "postinstall": "prisma generate",
+    "sms:send": "tsx scripts/send-test-sms.ts"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.16.0",
+    "@radix-ui/react-dialog": "^1.3.5",
+    "@radix-ui/react-label": "^2.1.20",
+    "@radix-ui/react-select": "^2.5.0",
+    "@radix-ui/react-slot": "^1.5.3",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.93.0",
+    "next": "^15.5.0",
+    "nextjs-toploader": "^3.9.17",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "sonner": "^2.0.8",
+    "tailwind-merge": "^3.7.3",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "autoprefixer": "^10.7.1",
+    "postcss": "^8.5.35",
+    "prisma": "^6.16.0",
+    "tailwindcss": "^3.4.17",
+    "tsx": "^4.20.0",
+    "typescript": "^5.8.0"
+  }
+}

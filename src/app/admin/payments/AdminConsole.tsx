@@ -1,0 +1,2968 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { toast } from "sonner";
+import {
+  Activity,
+  BarChart3,
+  Bell,
+  Check,
+  ChevronDown,
+  Clock,
+  Code2,
+  Copy,
+  CreditCard,
+  ExternalLink,
+  KeyRound,
+  Languages,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  MessageSquareText,
+  Monitor,
+  Moon,
+  Pencil,
+  Plus,
+  ReceiptText,
+  RefreshCw,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  Sun,
+  Trash2,
+  User,
+  Wallet,
+} from "lucide-react";
+import { ProviderLogo, ProviderPill } from "@/components/ProviderLogo";
+import { DashboardDatePicker, type DashPeriod } from "@/components/admin/DashboardDatePicker";
+import { SectionScaffold, StatGlowGrid, type StatCardItem } from "@/components/admin/SectionScaffold";
+import { fmtDigits } from "@/lib/utils";
+import { AppModal, ConfirmModal } from "@/components/ui/app-modal";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import type { PaymentDTO, SmsLogDTO, WalletDTO, WebsiteDTO } from "@/lib/payments/serialize";
+import {
+  createWalletSchema,
+  createWebsiteSchema,
+  extractFieldErrors,
+  updateSettingsSchema,
+} from "@/lib/payments/validation";
+
+type Method = "bkash" | "nagad" | "rocket";
+export type AdminTab = "dashboard" | "websites" | "wallets" | "transactions" | "sms" | "settings";
+type Tab = AdminTab;
+
+const PAGE_SIZE = 10;
+const METHODS: Method[] = ["bkash", "nagad", "rocket"];
+const LABEL: Record<Method, string> = { bkash: "bKash", nagad: "Nagad", rocket: "Rocket" };
+const LABEL_BN: Record<Method, string> = { bkash: "বিকাশ", nagad: "নগদ", rocket: "রকেট" };
+
+interface DashboardStats {
+  totalPaidVolume: string;
+  totalPaidCount: number;
+  todayPaidVolume: string;
+  todayPaidCount: number;
+  methodBreakdown: Record<Method, { amount: string; count: number }>;
+}
+
+const EMPTY_STATS: DashboardStats = {
+  totalPaidVolume: "0.00",
+  totalPaidCount: 0,
+  todayPaidVolume: "0.00",
+  todayPaidCount: 0,
+  methodBreakdown: {
+    bkash: { amount: "0.00", count: 0 },
+    nagad: { amount: "0.00", count: 0 },
+    rocket: { amount: "0.00", count: 0 },
+  },
+};
+
+const short = (id: string | null) => (id ? `${id.slice(0, 6)}…${id.slice(-4)}` : "—");
+const fmtTime = (iso: string | null, lang: "en" | "bn") =>
+  iso
+    ? new Date(iso).toLocaleString(lang === "bn" ? "bn-BD" : "en-US", {
+        dateStyle: "medium",
+        timeStyle: "short",
+      })
+    : "—";
+
+function statusBadgeVariant(status: string): "success" | "warning" | "destructive" | "outline" {
+  const s = status.toUpperCase();
+  if (s === "PAID" || s === "MATCHED") return "success";
+  if (s === "PENDING" || s === "PARSED") return "warning";
+  if (s === "REJECTED") return "destructive";
+  return "outline";
+}
+
+async function sendJson(url: string, body: unknown, method: "POST" | "PUT" | "PATCH" | "DELETE" = "POST") {
+  const res = await fetch(url, {
+    method,
+    headers: { "content-type": "application/json" },
+    body: method === "DELETE" ? undefined : JSON.stringify(body),
+  });
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch {
+    /* ignore */
+  }
+  return { httpStatus: res.status, data };
+}
+
+const ROUTE_FOR: Record<Tab, string> = {
+  dashboard: "/admin/dashboard",
+  websites: "/admin/api-keys",
+  wallets: "/admin/wallets",
+  transactions: "/admin/payments",
+  sms: "/admin/sms-logs",
+  settings: "/admin/settings",
+};
+
+const PATH_TO_TAB: Record<string, Tab> = {
+  "/admin": "dashboard",
+  "/admin/dashboard": "dashboard",
+  "/admin/api-keys": "websites",
+  "/admin/wallets": "wallets",
+  "/admin/payments": "transactions",
+  "/admin/sms-logs": "sms",
+  "/admin/settings": "settings",
+};
+
+type NotifType = "payment" | "sms" | "wallet" | "website" | "settings";
+
+interface AdminNotificationItem {
+  id: string;
+  type: NotifType;
+  titleEn: string;
+  titleBn: string;
+  bodyEn: string;
+  bodyBn: string;
+  href: string;
+  at: number;
+  seen: boolean;
+}
+
+const NOTIF_MAX = 50;
+
+const DEFAULT_NOTIF_TEXT: Record<NotifType, { titleEn: string; titleBn: string; bodyEn: string; bodyBn: string; href: string }> = {
+  payment: {
+    titleEn: "Payment Updated",
+    titleBn: "পেমেন্ট আপডেট হয়েছে",
+    bodyEn: "A payment session status changed.",
+    bodyBn: "একটি পেমেন্ট সেশনের অবস্থা পরিবর্তিত হয়েছে।",
+    href: "/admin/payments",
+  },
+  sms: {
+    titleEn: "New SMS Event",
+    titleBn: "নতুন এসএমএস এসেছে",
+    bodyEn: "An incoming SMS was logged.",
+    bodyBn: "একটি নতুন এসএমএস লগ হয়েছে।",
+    href: "/admin/sms-logs",
+  },
+  wallet: {
+    titleEn: "Wallet Updated",
+    titleBn: "ওয়ালেট আপডেট হয়েছে",
+    bodyEn: "Receiver wallet configuration changed.",
+    bodyBn: "রিসিভার নম্বর কনফিগারেশন আপডেট হয়েছে।",
+    href: "/admin/wallets",
+  },
+  website: {
+    titleEn: "API Key / Brand Updated",
+    titleBn: "এপিআই কী / ব্র্যান্ড আপডেট",
+    bodyEn: "Merchant API key or brand changed.",
+    bodyBn: "মার্চেন্ট এপিআই কী বা ব্র্যান্ড আপডেট হয়েছে।",
+    href: "/admin/api-keys",
+  },
+  settings: {
+    titleEn: "Settings Updated",
+    titleBn: "সেটিংস আপডেট হয়েছে",
+    bodyEn: "System payment settings saved.",
+    bodyBn: "সিস্টেম পেমেন্ট সেটিংস সেভ করা হয়েছে।",
+    href: "/admin/settings",
+  },
+};
+
+function playNotificationSound() {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const osc1 = ctx.createOscillator();
+    const gain1 = ctx.createGain();
+    osc1.type = "sine";
+    osc1.frequency.setValueAtTime(880, now);
+    osc1.frequency.exponentialRampToValueAtTime(1174.66, now + 0.11);
+    gain1.gain.setValueAtTime(0.001, now);
+    gain1.gain.exponentialRampToValueAtTime(0.14, now + 0.02);
+    gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc1.connect(gain1);
+    gain1.connect(ctx.destination);
+    osc1.start(now);
+    osc1.stop(now + 0.3);
+    osc1.onended = () => {
+      ctx.close().catch(() => undefined);
+    };
+  } catch {
+    /* ignore autoplay restrictions */
+  }
+}
+
+export default function AdminConsole({
+  children,
+  activeTab = "dashboard",
+  initialLang = "en",
+}: {
+  children?: React.ReactNode;
+  activeTab?: Tab;
+  initialLang?: "en" | "bn";
+}) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const isLogin = pathname === "/admin/login";
+  const resolvedTab = (pathname && PATH_TO_TAB[pathname]) || activeTab;
+  const [tab, setTab] = useState<Tab>(resolvedTab);
+  const [lang, setLang] = useState<"en" | "bn">(initialLang);
+  const [theme, setTheme] = useState<"system" | "light" | "dark">("system");
+  const [systemDark, setSystemDark] = useState(false);
+  const [themeOpen, setThemeOpen] = useState(false);
+  const [hydrated, setHydrated] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState<AdminNotificationItem[]>([]);
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | "unsupported">("default");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const notifRef = useRef<HTMLDivElement | null>(null);
+  const themeRef = useRef<HTMLDivElement | null>(null);
+  const profileRef = useRef<HTMLDivElement | null>(null);
+  const resolvedTheme: "light" | "dark" = theme === "system" ? (systemDark ? "dark" : "light") : theme;
+  const langRef = useRef(lang);
+  langRef.current = lang;
+  const unreadCount = useMemo(() => notifications.filter((n) => !n.seen).length, [notifications]);
+
+  async function requestSystemNotif() {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      setNotifPermission("unsupported");
+      return;
+    }
+    try {
+      const res = await Notification.requestPermission();
+      setNotifPermission(res);
+      if (res === "granted") {
+        toast.success(lang === "bn" ? "সিস্টেম নোটিফিকেশন চালু হয়েছে।" : "System notifications enabled.");
+      } else if (res === "denied") {
+        toast.error(lang === "bn" ? "ব্রাউজার থেকে নোটিফিকেশন ব্লক করা আছে।" : "Notifications blocked in browser.");
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  useEffect(() => {
+    setTab(resolvedTab);
+  }, [resolvedTab]);
+
+  // ── modals ──
+  const [siteModalOpen, setSiteModalOpen] = useState(false);
+  const [docsModalOpen, setDocsModalOpen] = useState(false);
+  const [walletModalOpen, setWalletModalOpen] = useState(false);
+  const [editingWallet, setEditingWallet] = useState<WalletDTO | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: "website"; item: WebsiteDTO }
+    | { kind: "wallet"; item: WalletDTO }
+    | null
+  >(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // ── pagination per table ──
+  const [sitePage, setSitePage] = useState(1);
+  const [walletPage, setWalletPage] = useState(1);
+  const [txPage, setTxPage] = useState(1);
+  const [smsPage, setSmsPage] = useState(1);
+
+  // ── local filters for websites & wallets ──
+  const [siteStatusFilter, setSiteStatusFilter] = useState<"" | "active" | "paused">("");
+  const [walletMethodFilter, setWalletMethodFilter] = useState<"" | Method>("");
+  const [walletStatusFilter, setWalletStatusFilter] = useState<"" | "active" | "paused">("");
+
+  // ── dashboard date filter ──
+  const [dashPeriod, setDashPeriod] = useState<DashPeriod>("month");
+  const [dashDay, setDashDay] = useState(() => new Date().toISOString().slice(0, 10));
+  const [dashMonth, setDashMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [dashYear, setDashYear] = useState(() => new Date().toISOString().slice(0, 4));
+  const [hoveredBar, setHoveredBar] = useState<number | null>(null);
+
+  useEffect(() => {
+    const savedTheme = localStorage.getItem("mfs_admin_theme");
+    if (savedTheme === "dark" || savedTheme === "light" || savedTheme === "system") {
+      setTheme(savedTheme);
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    setSystemDark(mq.matches);
+    const onMqChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener("change", onMqChange);
+    if (typeof window !== "undefined" && "Notification" in window) {
+      setNotifPermission(Notification.permission);
+    } else {
+      setNotifPermission("unsupported");
+    }
+    setHydrated(true);
+
+    if (isLogin) return () => mq.removeEventListener("change", onMqChange);
+    fetch("/api/admin/notifications", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.notifications && Array.isArray(d.notifications)) {
+          setNotifications(d.notifications);
+        }
+      })
+      .catch(() => undefined);
+    return () => mq.removeEventListener("change", onMqChange);
+  }, [isLogin]);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (notifOpen && notifRef.current && !notifRef.current.contains(target)) {
+        setNotifOpen(false);
+      }
+      if (themeOpen && themeRef.current && !themeRef.current.contains(target)) {
+        setThemeOpen(false);
+      }
+      if (profileOpen && profileRef.current && !profileRef.current.contains(target)) {
+        setProfileOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [notifOpen, themeOpen, profileOpen]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    document.documentElement.classList.toggle("dark", resolvedTheme === "dark");
+    localStorage.setItem("mfs_admin_theme", theme);
+  }, [theme, resolvedTheme, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    document.cookie = `mfs_admin_lang=${lang}; path=/; max-age=31536000; samesite=lax`;
+    localStorage.setItem("mfs_admin_lang", lang);
+  }, [lang, hydrated]);
+
+  // ── overview data ──
+  const [payments, setPayments] = useState<PaymentDTO[]>([]);
+  const [smsLogs, setSmsLogs] = useState<SmsLogDTO[]>([]);
+  const [websites, setWebsites] = useState<WebsiteDTO[]>([]);
+  const [wallets, setWallets] = useState<WalletDTO[]>([]);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [smsCounts, setSmsCounts] = useState<Record<string, number>>({});
+  const [stats, setStats] = useState<DashboardStats>(EMPTY_STATS);
+  const [filters, setFilters] = useState({ paymentStatus: "", smsStatus: "", method: "", websiteId: "" });
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const lastLoadErr = useRef<string | null>(null);
+
+  // ── website / api key form ──
+  const [siteForm, setSiteForm] = useState({
+    name: "",
+    domain: "",
+    logoUrl: "",
+    supportNumber: "",
+    webhookUrl: "",
+  });
+  const [siteErrors, setSiteErrors] = useState<Record<string, string>>({});
+
+  // ── wallet form ──
+  const [walletForm, setWalletForm] = useState({
+    method: "bkash" as Method,
+    number: "",
+    label: "Personal",
+  });
+  const [walletErrors, setWalletErrors] = useState<Record<string, string>>({});
+
+  // ── settings ──
+  const [settings, setSettings] = useState({
+    bkashNumber: "",
+    nagadNumber: "",
+    rocketNumber: "",
+    paymentTtlMinutes: "15",
+    matchWindowMinutes: "30",
+    source: "env" as "database" | "env",
+    updatedAt: null as string | null,
+  });
+  const [settingsErrors, setSettingsErrors] = useState<Record<string, string>>({});
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [timingModalOpen, setTimingModalOpen] = useState(false);
+  const [liveModalOpen, setLiveModalOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    const qs = new URLSearchParams(Object.entries(filters).filter(([, v]) => v));
+    qs.set("limit", "200");
+    try {
+      const res = await fetch(`/api/admin/overview?${qs}`, { cache: "no-store" });
+      if (res.status === 401) {
+        router.push("/admin/login");
+        return;
+      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setPayments(data.payments ?? []);
+      setSmsLogs(data.smsLogs ?? []);
+      setWebsites(data.websites ?? []);
+      setWallets(data.wallets ?? []);
+      setCounts(data.counts ?? {});
+      setSmsCounts(data.smsCounts ?? {});
+      if (data.stats) setStats(data.stats);
+      lastLoadErr.current = null;
+    } catch (e) {
+      const msg = (e as Error).message || (lang === "bn" ? "ডাটা লোড করতে ব্যর্থ হয়েছে।" : "Failed to load data.");
+      if (lastLoadErr.current !== msg) {
+        lastLoadErr.current = msg;
+        toast.error(msg);
+      }
+    } finally {
+      setInitialLoading(false);
+    }
+  }, [filters, router, lang]);
+
+  useEffect(() => {
+    if (isLogin) return;
+    load();
+  }, [load, isLogin]);
+
+  useEffect(() => {
+    if (isLogin) return;
+    fetch("/api/admin/settings", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (!d.settings) return;
+        setSettings({
+          bkashNumber: d.settings.bkashNumber ?? "",
+          nagadNumber: d.settings.nagadNumber ?? "",
+          rocketNumber: d.settings.rocketNumber ?? "",
+          paymentTtlMinutes: String(d.settings.paymentTtlMinutes ?? 15),
+          matchWindowMinutes: String(d.settings.matchWindowMinutes ?? 30),
+          source: d.settings.source ?? "env",
+          updatedAt: d.settings.updatedAt ?? null,
+        });
+      })
+      .catch(() => undefined);
+  }, [isLogin]);
+
+  useEffect(() => {
+    if (isLogin || !autoRefresh) return;
+    const es = new EventSource("/api/admin/events");
+    es.addEventListener("update", (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as {
+          id?: string;
+          type?: NotifType;
+          titleEn?: string;
+          titleBn?: string;
+          bodyEn?: string;
+          bodyBn?: string;
+          href?: string;
+          at?: number;
+        };
+        const kind: NotifType = data.type && data.type in DEFAULT_NOTIF_TEXT ? data.type : "payment";
+        const fb = DEFAULT_NOTIF_TEXT[kind];
+        const item: AdminNotificationItem = {
+          id: data.id || `${kind}-${Date.now()}`,
+          type: kind,
+          titleEn: data.titleEn || fb.titleEn,
+          titleBn: data.titleBn || fb.titleBn,
+          bodyEn: data.bodyEn || fb.bodyEn,
+          bodyBn: data.bodyBn || fb.bodyBn,
+          href: data.href || fb.href,
+          at: data.at || Date.now(),
+          seen: false,
+        };
+
+        setNotifications((prev) => {
+          if (prev.some((x) => x.id === item.id)) return prev;
+          return [item, ...prev].slice(0, NOTIF_MAX);
+        });
+
+        playNotificationSound();
+
+        if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
+          const curLang = langRef.current;
+          const sysNotif = new Notification(curLang === "bn" ? item.titleBn : item.titleEn, {
+            body: curLang === "bn" ? item.bodyBn : item.bodyEn,
+            tag: item.id,
+          });
+          sysNotif.onclick = () => {
+            window.focus();
+            router.push(item.href);
+            sysNotif.close();
+          };
+        }
+      } catch {
+        /* ignore malformed event */
+      }
+      load();
+    });
+    return () => es.close();
+  }, [autoRefresh, load, router, isLogin]);
+
+  // ── filtered + paginated slices ──
+  const filteredWebsites = useMemo(
+    () =>
+      websites.filter((w) =>
+        siteStatusFilter === "" ? true : siteStatusFilter === "active" ? w.isActive : !w.isActive,
+      ),
+    [websites, siteStatusFilter],
+  );
+  const pagedWebsites = useMemo(
+    () => filteredWebsites.slice((sitePage - 1) * PAGE_SIZE, sitePage * PAGE_SIZE),
+    [filteredWebsites, sitePage],
+  );
+
+  const filteredWallets = useMemo(
+    () =>
+      wallets.filter((w) => {
+        if (walletMethodFilter && w.method !== walletMethodFilter) return false;
+        if (walletStatusFilter === "active" && !w.isActive) return false;
+        if (walletStatusFilter === "paused" && w.isActive) return false;
+        return true;
+      }),
+    [wallets, walletMethodFilter, walletStatusFilter],
+  );
+  const pagedWallets = useMemo(
+    () => filteredWallets.slice((walletPage - 1) * PAGE_SIZE, walletPage * PAGE_SIZE),
+    [filteredWallets, walletPage],
+  );
+
+  const pagedPayments = useMemo(
+    () => payments.slice((txPage - 1) * PAGE_SIZE, txPage * PAGE_SIZE),
+    [payments, txPage],
+  );
+
+  const pagedSmsLogs = useMemo(
+    () => smsLogs.slice((smsPage - 1) * PAGE_SIZE, smsPage * PAGE_SIZE),
+    [smsLogs, smsPage],
+  );
+
+  async function copyText(text: string, key: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      /* ignore */
+    }
+    setCopiedId(key);
+    setTimeout(() => setCopiedId(null), 1500);
+  }
+
+  async function onLogout() {
+    await fetch("/api/admin/logout", { method: "POST" });
+    router.push("/admin/login");
+    router.refresh();
+  }
+
+  async function onCreateWebsite(e: React.FormEvent) {
+    e.preventDefault();
+    const parsed = createWebsiteSchema.safeParse(siteForm);
+    if (!parsed.success) {
+      const rawErrs = extractFieldErrors(parsed.error);
+      if (lang === "bn") {
+        const bnErrs: Record<string, string> = {};
+        for (const [k, v] of Object.entries(rawErrs)) {
+          if (k === "name") bnErrs[k] = "ব্র্যান্ডের নাম অবশ্যই দিতে হবে";
+          else if (k === "supportNumber") bnErrs[k] = "সঠিক বাংলাদেশি নম্বর দিন";
+          else if (k === "domain" || k === "logoUrl" || k === "webhookUrl") bnErrs[k] = "সঠিক URL দিন";
+          else bnErrs[k] = v;
+        }
+        setSiteErrors(bnErrs);
+      } else {
+        setSiteErrors(rawErrs);
+      }
+      return;
+    }
+    setSiteErrors({});
+    setBusy(true);
+    const r = await sendJson("/api/admin/websites", parsed.data, "POST");
+    setBusy(false);
+    const d = r.data as { error?: string; fieldErrors?: Record<string, string>; website?: WebsiteDTO };
+    if (r.httpStatus === 201 && d?.website) {
+      setSiteForm({ name: "", domain: "", logoUrl: "", supportNumber: "", webhookUrl: "" });
+      setSiteModalOpen(false);
+      toast.success(
+        lang === "bn"
+          ? `"${d.website.name}" এর জন্য API Key তৈরি হয়েছে।`
+          : `API key generated for "${d.website.name}".`,
+      );
+      load();
+    } else {
+      if (d?.fieldErrors) setSiteErrors(d.fieldErrors);
+      toast.error(d?.error || (lang === "bn" ? "API Key তৈরি করা যায়নি।" : "Failed to generate API key."));
+    }
+  }
+
+  async function toggleWebsite(w: WebsiteDTO) {
+    const r = await sendJson(`/api/admin/websites/${w.id}`, { isActive: !w.isActive }, "PATCH");
+    if (r.httpStatus >= 400) {
+      toast.error((r.data as { error?: string })?.error || (lang === "bn" ? "স্ট্যাটাস পরিবর্তন করা যায়নি।" : "Failed to update status."));
+    } else {
+      toast.success(
+        w.isActive
+          ? lang === "bn" ? "API Key পজ করা হয়েছে।" : "API key paused."
+          : lang === "bn" ? "API Key চালু করা হয়েছে।" : "API key activated.",
+      );
+    }
+    load();
+  }
+
+  async function confirmDelete() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    if (deleteTarget.kind === "website") {
+      const w = deleteTarget.item;
+      const r = await sendJson(`/api/admin/websites/${w.id}`, {}, "DELETE");
+      if (r.httpStatus >= 400) {
+        toast.error((r.data as { error?: string })?.error || (lang === "bn" ? "ডিলিট করা যায়নি।" : "Failed to delete API key."));
+      } else {
+        toast.success(lang === "bn" ? `"${w.name}" মুছে ফেলা হয়েছে।` : `Deleted "${w.name}".`);
+      }
+    } else {
+      const w = deleteTarget.item;
+      const r = await sendJson(`/api/admin/wallets/${w.id}`, {}, "DELETE");
+      if (r.httpStatus >= 400) {
+        toast.error((r.data as { error?: string })?.error || (lang === "bn" ? "নম্বর মুছে ফেলা যায়নি।" : "Failed to remove number."));
+      } else {
+        toast.success(lang === "bn" ? "নম্বর মুছে ফেলা হয়েছে।" : "Number removed.");
+      }
+    }
+    setDeleting(false);
+    setDeleteTarget(null);
+    load();
+  }
+
+  function formatWalletErrors(errs: Record<string, string>, currentNumber: string, method: Method = walletForm.method) {
+    const out = { ...errs };
+    if (out.number) {
+      const isEmpty = !currentNumber.trim();
+      if (isEmpty) {
+        out.number = lang === "bn" ? "নম্বর অবশ্যই দিতে হবে" : "Number is required";
+      } else if (method === "rocket") {
+        out.number = lang === "bn" ? "সঠিক রকেট নম্বর দিন" : "Enter a valid Rocket number";
+      } else {
+        out.number = lang === "bn" ? "সঠিক বাংলাদেশি নম্বর দিন" : "Enter a valid Bangladeshi number";
+      }
+    }
+    if (out.label && lang === "bn") {
+      out.label = "সঠিক লেবেল দিন";
+    }
+    return out;
+  }
+
+  async function onCreateWallet(e: React.FormEvent) {
+    e.preventDefault();
+    const parsed = createWalletSchema.safeParse(walletForm);
+    if (!parsed.success) {
+      setWalletErrors(formatWalletErrors(extractFieldErrors(parsed.error), walletForm.number));
+      return;
+    }
+    setWalletErrors({});
+    setBusy(true);
+    const isEdit = !!editingWallet;
+    const r = isEdit
+      ? await sendJson(`/api/admin/wallets/${editingWallet!.id}`, parsed.data, "PATCH")
+      : await sendJson("/api/admin/wallets", parsed.data, "POST");
+    setBusy(false);
+    const d = r.data as { error?: string; fieldErrors?: Record<string, string>; wallet?: WalletDTO };
+    if ((r.httpStatus === 201 || r.httpStatus === 200) && d?.wallet) {
+      setWalletForm({ method: "bkash", number: "", label: "Personal" });
+      setEditingWallet(null);
+      setWalletModalOpen(false);
+      toast.success(
+        isEdit
+          ? lang === "bn"
+            ? `${LABEL[d.wallet.method as Method]} নম্বর আপডেট করা হয়েছে।`
+            : `Updated ${LABEL[d.wallet.method as Method]} number ${d.wallet.number}.`
+          : lang === "bn"
+            ? `${LABEL[d.wallet.method as Method]} নম্বর ${d.wallet.number} যোগ করা হয়েছে।`
+            : `Added ${LABEL[d.wallet.method as Method]} number ${d.wallet.number}.`,
+      );
+      load();
+    } else {
+      if (d?.fieldErrors) setWalletErrors(formatWalletErrors(d.fieldErrors, walletForm.number));
+      const errText =
+        lang === "bn"
+          ? d?.error === "Invalid input"
+            ? "সঠিক তথ্য দিন।"
+            : d?.error || (isEdit ? "নম্বর আপডেট করা যায়নি।" : "নম্বর যোগ করা যায়নি।")
+          : d?.error || (isEdit ? "Failed to update wallet." : "Failed to add wallet.");
+      toast.error(errText);
+    }
+  }
+
+  async function toggleWallet(w: WalletDTO) {
+    const r = await sendJson(`/api/admin/wallets/${w.id}`, { isActive: !w.isActive }, "PATCH");
+    if (r.httpStatus >= 400) {
+      toast.error((r.data as { error?: string })?.error || (lang === "bn" ? "ওয়ালেট আপডেট করা যায়নি।" : "Failed to update wallet."));
+    } else {
+      toast.success(
+        w.isActive
+          ? lang === "bn" ? "নম্বর পজ করা হয়েছে।" : "Number paused."
+          : lang === "bn" ? "নম্বর চালু করা হয়েছে।" : "Number activated.",
+      );
+    }
+    load();
+  }
+
+  async function onSaveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    const parsed = updateSettingsSchema.safeParse({
+      paymentTtlMinutes: settings.paymentTtlMinutes,
+      matchWindowMinutes: settings.matchWindowMinutes,
+    });
+    if (!parsed.success) {
+      const rawErrs = extractFieldErrors(parsed.error);
+      if (lang === "bn") {
+        const bnErrs: Record<string, string> = {};
+        for (const [k, v] of Object.entries(rawErrs)) {
+          if (k === "paymentTtlMinutes") bnErrs[k] = "পেমেন্টের মেয়াদ ১ থেকে ১৪৪০ মিনিটের মধ্যে হতে হবে";
+          else if (k === "matchWindowMinutes") bnErrs[k] = "অটো-ম্যাচ সময়সীমা ১ থেকে ১৪৪০ মিনিটের মধ্যে হতে হবে";
+          else bnErrs[k] = v;
+        }
+        setSettingsErrors(bnErrs);
+      } else {
+        setSettingsErrors(rawErrs);
+      }
+      toast.error(lang === "bn" ? "লাল চিহ্নিত ঘরগুলো ঠিক করুন।" : "Please fix highlighted fields.");
+      return;
+    }
+    setSettingsErrors({});
+    setSettingsSaving(true);
+    const r = await sendJson("/api/admin/settings", parsed.data, "PUT");
+    setSettingsSaving(false);
+    const d = r.data as {
+      error?: string;
+      fieldErrors?: Record<string, string>;
+      settings?: {
+        bkashNumber: string;
+        nagadNumber: string;
+        rocketNumber: string;
+        paymentTtlMinutes: number;
+        matchWindowMinutes: number;
+        source: "database" | "env";
+        updatedAt: string | null;
+      };
+    };
+    if (r.httpStatus === 200 && d?.settings) {
+      setSettings({
+        bkashNumber: d.settings.bkashNumber,
+        nagadNumber: d.settings.nagadNumber,
+        rocketNumber: d.settings.rocketNumber,
+        paymentTtlMinutes: String(d.settings.paymentTtlMinutes),
+        matchWindowMinutes: String(d.settings.matchWindowMinutes),
+        source: d.settings.source,
+        updatedAt: d.settings.updatedAt,
+      });
+      setTimingModalOpen(false);
+      toast.success(lang === "bn" ? "সেটিংস সেভ করা হয়েছে।" : "Settings saved.");
+    } else {
+      if (d?.fieldErrors) setSettingsErrors(d.fieldErrors);
+      toast.error(d?.error || (lang === "bn" ? `সেভ করা যায়নি (HTTP ${r.httpStatus})` : `Failed (HTTP ${r.httpStatus})`));
+    }
+  }
+
+  const pendingNotifCount = counts.PENDING ?? 0;
+  const smsNotifCount = (smsCounts.PARSED ?? 0) + (smsCounts.REJECTED ?? 0);
+
+  const navItems: { id: Tab; label: string; labelBn: string; icon: React.ReactNode; badge?: number }[] = [
+    { id: "dashboard", label: "Dashboard", labelBn: "ড্যাশবোর্ড", icon: <LayoutDashboard className="h-4 w-4" /> },
+    { id: "wallets", label: "Wallets & Numbers", labelBn: "ওয়ালেট ও নম্বর", icon: <CreditCard className="h-4 w-4" /> },
+    { id: "transactions", label: "Transactions", labelBn: "লেনদেন", icon: <ReceiptText className="h-4 w-4" />, badge: pendingNotifCount },
+    { id: "sms", label: "SMS Logs", labelBn: "এসএমএস লগ", icon: <MessageSquareText className="h-4 w-4" />, badge: smsNotifCount },
+    { id: "websites", label: "API Keys & Brands", labelBn: "এপিআই কী ও ব্র্যান্ড", icon: <KeyRound className="h-4 w-4" /> },
+    { id: "settings", label: "Settings", labelBn: "সেটিংস", icon: <Settings className="h-4 w-4" /> },
+  ];
+
+  const activeNav = navItems.find((n) => n.id === tab);
+  const pageTitle = activeNav ? (lang === "bn" ? activeNav.labelBn : activeNav.label) : "Dashboard";
+  const providerLabel = (m: Method) => (lang === "bn" ? LABEL_BN[m] : LABEL[m]);
+
+  const selectTab = (t: Tab) => {
+    setTab(t);
+    setSidebarOpen(false);
+    setProfileOpen(false);
+    router.push(ROUTE_FOR[t]);
+  };
+
+  const dashData = useMemo(() => {
+    const inPeriod = (iso: string) => {
+      if (dashPeriod === "all") return true;
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return false;
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      if (dashPeriod === "day") return `${y}-${m}-${day}` === dashDay;
+      if (dashPeriod === "month") return `${y}-${m}` === dashMonth;
+      return String(y) === dashYear;
+    };
+
+    const fp = payments.filter((p) => inPeriod(p.createdAt));
+    const fs = smsLogs.filter((s) => inPeriod(s.createdAt));
+
+    let paidVolume = 0;
+    let paidCount = 0;
+    let pendingCount = 0;
+    let expiredCount = 0;
+    const byMethod: Record<Method, { amount: number; count: number }> = {
+      bkash: { amount: 0, count: 0 },
+      nagad: { amount: 0, count: 0 },
+      rocket: { amount: 0, count: 0 },
+    };
+
+    for (const p of fp) {
+      if (p.status === "paid") {
+        const amt = Number(p.amount) || 0;
+        paidVolume += amt;
+        paidCount += 1;
+        const m = p.method as Method;
+        if (byMethod[m]) {
+          byMethod[m].amount += amt;
+          byMethod[m].count += 1;
+        }
+      } else if (p.status === "pending") {
+        pendingCount += 1;
+      } else {
+        expiredCount += 1;
+      }
+    }
+
+    const matchedSms = fs.filter((s) => s.status === "MATCHED").length;
+    const rejectedSms = fs.filter((s) => s.status === "REJECTED").length;
+
+    const methodColors: Record<Method, string> = {
+      bkash: "#e2136e",
+      nagad: "#f6921e",
+      rocket: "#8c3494",
+    };
+
+    const methodShare = METHODS.map((m) => ({
+      method: m,
+      amount: byMethod[m].amount,
+      count: byMethod[m].count,
+      pct: paidVolume > 0 ? Math.round((byMethod[m].amount / paidVolume) * 100) : 0,
+      color: methodColors[m],
+    }));
+
+    // Build chart buckets based on selected period
+    let buckets: { label: string; amount: number; count: number }[] = [];
+    if (dashPeriod === "day") {
+      buckets = Array.from({ length: 12 }, (_, idx) => ({
+        label: `${String(idx * 2).padStart(2, "0")}:00`,
+        amount: 0,
+        count: 0,
+      }));
+      for (const p of fp) {
+        const h = new Date(p.createdAt).getHours();
+        const slot = Math.min(11, Math.floor(h / 2));
+        buckets[slot].count += 1;
+        if (p.status === "paid") buckets[slot].amount += Number(p.amount) || 0;
+      }
+    } else if (dashPeriod === "month") {
+      const [yy, mm] = dashMonth.split("-").map(Number);
+      const daysInMonth = yy && mm ? new Date(yy, mm, 0).getDate() : 30;
+      buckets = Array.from({ length: daysInMonth }, (_, i) => ({
+        label: String(i + 1),
+        amount: 0,
+        count: 0,
+      }));
+      for (const p of fp) {
+        const dayIdx = new Date(p.createdAt).getDate() - 1;
+        if (buckets[dayIdx]) {
+          buckets[dayIdx].count += 1;
+          if (p.status === "paid") buckets[dayIdx].amount += Number(p.amount) || 0;
+        }
+      }
+    } else if (dashPeriod === "year") {
+      const monthNames =
+        lang === "bn"
+          ? ["জানু", "ফেব্রু", "মার্চ", "এপ্রি", "মে", "জুন", "জুলা", "আগ", "সেপ্টে", "অক্টো", "নভে", "ডিসে"]
+          : ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      buckets = monthNames.map((label) => ({ label, amount: 0, count: 0 }));
+      for (const p of fp) {
+        const mIdx = new Date(p.createdAt).getMonth();
+        if (buckets[mIdx]) {
+          buckets[mIdx].count += 1;
+          if (p.status === "paid") buckets[mIdx].amount += Number(p.amount) || 0;
+        }
+      }
+    } else {
+      const map = new Map<string, { label: string; amount: number; count: number }>();
+      const sorted = [...fp].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+      for (const p of sorted) {
+        const d = new Date(p.createdAt);
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        const label = d.toLocaleDateString(lang === "bn" ? "bn-BD" : "en-US", { day: "numeric", month: "short" });
+        const cur = map.get(key) ?? { label, amount: 0, count: 0 };
+        cur.count += 1;
+        if (p.status === "paid") cur.amount += Number(p.amount) || 0;
+        map.set(key, cur);
+      }
+      buckets = Array.from(map.values()).slice(-12);
+      if (buckets.length === 0) {
+        buckets = [{ label: lang === "bn" ? "আজ" : "Today", amount: 0, count: 0 }];
+      }
+    }
+
+    const maxAmount = Math.max(1, ...buckets.map((b) => b.amount));
+
+    return {
+      fp,
+      fs,
+      paidVolume,
+      paidCount,
+      pendingCount,
+      expiredCount,
+      matchedSms,
+      rejectedSms,
+      methodShare,
+      buckets,
+      maxAmount,
+    };
+  }, [payments, smsLogs, dashPeriod, dashDay, dashMonth, dashYear, lang]);
+
+  // Common Dashboard Stat Cards
+  const dashboardStats: StatCardItem[] = [
+    {
+      label: lang === "bn" ? "মোট ভেরিফাইড পেমেন্ট" : "Verified Payments",
+      value: `৳${fmtDigits(dashData.paidVolume > 0 ? dashData.paidVolume.toFixed(0) : "0", lang)}`,
+      sub:
+        dashData.paidCount > 0
+          ? lang === "bn"
+            ? `${fmtDigits(dashData.paidCount, lang)} টি ভেরিফাইড অর্ডার`
+            : `${dashData.paidCount} verified orders`
+          : lang === "bn"
+            ? "এই সময়ে কোনো পেমেন্ট ভেরিফাই হয়নি"
+            : "No verified payments in this period",
+      icon: <Activity className="h-4 w-4" />,
+      tone: "emerald",
+    },
+    {
+      label: lang === "bn" ? "পেমেন্ট অর্ডার" : "Payment Orders",
+      value: dashData.fp.length,
+      sub:
+        lang === "bn"
+          ? `পেন্ডিং: ${fmtDigits(dashData.pendingCount, lang)} · মেয়াদোত্তীর্ণ: ${fmtDigits(dashData.expiredCount, lang)}`
+          : `Pending: ${dashData.pendingCount} · Expired: ${dashData.expiredCount}`,
+      icon: <ReceiptText className="h-4 w-4" />,
+      tone: "blue",
+    },
+    {
+      label: lang === "bn" ? "ওয়ার্কস্পেস / নম্বর" : "Brands & Wallets",
+      value: `${websites.filter((w) => w.isActive).length} / ${wallets.filter((w) => w.isActive).length}`,
+      sub: lang === "bn" ? "সক্রিয় কী ও সক্রিয় নম্বর" : "Active API keys & wallets",
+      icon: <Wallet className="h-4 w-4" />,
+      tone: "amber",
+    },
+    {
+      label: lang === "bn" ? "এসএমএস অটো-ম্যাচ" : "SMS Auto-Match",
+      value: dashData.fs.length,
+      sub:
+        lang === "bn"
+          ? `ম্যাচড: ${fmtDigits(dashData.matchedSms, lang)} · স্পুফ ব্লক: ${fmtDigits(dashData.rejectedSms, lang)}`
+          : `Matched: ${dashData.matchedSms} · Blocked: ${dashData.rejectedSms}`,
+      icon: <ShieldAlert className="h-4 w-4" />,
+      tone: "cyan",
+    },
+  ];
+
+  if (isLogin) {
+    return <>{children}</>;
+  }
+
+  return (
+    <div className="saas-shell">
+      <div className={`sidebar-backdrop ${sidebarOpen ? "open" : ""}`} onClick={() => setSidebarOpen(false)} />
+
+      {/* ── Sidebar ── */}
+      <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
+        <div>
+          <div className="sidebar-brand">
+            <Link href="/admin/dashboard" className="flex h-11 items-center overflow-hidden">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/logo.png" alt="RFC Pay" className="h-16 w-auto max-w-none object-contain" />
+            </Link>
+          </div>
+
+          <div className="nav-section">{lang === "bn" ? "প্ল্যাটফর্ম" : "PLATFORM"}</div>
+          <nav className="nav-list">
+            {navItems.slice(0, 2).map((item) => (
+              <Link
+                key={item.id}
+                href={ROUTE_FOR[item.id]}
+                className={`nav-item ${tab === item.id ? "active" : ""}`}
+                onClick={() => {
+                  setSidebarOpen(false);
+                  setProfileOpen(false);
+                }}
+              >
+                <span className="nav-left">
+                  <span className="nav-icon-box">{item.icon}</span>
+                  <span>{lang === "bn" ? item.labelBn : item.label}</span>
+                </span>
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span className="nav-badge font-digits bg-[#0a7cff]/15 text-[#0a7cff] dark:bg-[#0a7cff]/25 dark:text-blue-300">
+                    {fmtDigits(item.badge, lang)}
+                  </span>
+                )}
+              </Link>
+            ))}
+          </nav>
+
+          <div className="nav-section mt-3">{lang === "bn" ? "বিলিং ও লেনদেন" : "BILLING & LOGS"}</div>
+          <nav className="nav-list">
+            {navItems.slice(2, 4).map((item) => (
+              <Link
+                key={item.id}
+                href={ROUTE_FOR[item.id]}
+                className={`nav-item ${tab === item.id ? "active" : ""}`}
+                onClick={() => {
+                  setSidebarOpen(false);
+                  setProfileOpen(false);
+                }}
+              >
+                <span className="nav-left">
+                  <span className="nav-icon-box">{item.icon}</span>
+                  <span>{lang === "bn" ? item.labelBn : item.label}</span>
+                </span>
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span className="nav-badge font-digits bg-[#0a7cff]/15 text-[#0a7cff] dark:bg-[#0a7cff]/25 dark:text-blue-300">
+                    {fmtDigits(item.badge, lang)}
+                  </span>
+                )}
+              </Link>
+            ))}
+          </nav>
+
+          <div className="nav-section mt-3">{lang === "bn" ? "সিস্টেম ও সেটিংস" : "SYSTEM & SETTINGS"}</div>
+          <nav className="nav-list">
+            {navItems.slice(4).map((item) => (
+              <Link
+                key={item.id}
+                href={ROUTE_FOR[item.id]}
+                className={`nav-item ${tab === item.id ? "active" : ""}`}
+                onClick={() => {
+                  setSidebarOpen(false);
+                  setProfileOpen(false);
+                }}
+              >
+                <span className="nav-left">
+                  <span className="nav-icon-box">{item.icon}</span>
+                  <span>{lang === "bn" ? item.labelBn : item.label}</span>
+                </span>
+              </Link>
+            ))}
+          </nav>
+        </div>
+
+        {/* ── Sidebar Bottom: বাংলা / English Toggle ── */}
+        <div className="sidebar-footer">
+          <div className="grid grid-cols-2 gap-1 rounded-xl border bg-muted/60 p-1">
+            <button
+              type="button"
+              aria-pressed={lang === "bn"}
+              onClick={() => setLang("bn")}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all ${
+                lang === "bn"
+                  ? "bg-gradient-to-r from-[#0a7cff] to-[#0b35c8] text-white shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Languages className="h-3.5 w-3.5 opacity-80" />
+              <span>বাংলা</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={lang === "en"}
+              onClick={() => setLang("en")}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all ${
+                lang === "en"
+                  ? "bg-gradient-to-r from-[#0a7cff] to-[#0b35c8] text-white shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Languages className="h-3.5 w-3.5 opacity-80" />
+              <span>English</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* ── Main Content ── */}
+      <div className="saas-main">
+        <header className="saas-header">
+          <div className="flex items-center gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mobile-menu-btn"
+              onClick={() => setSidebarOpen((v) => !v)}
+            >
+              <Menu className="h-4 w-4" />
+            </Button>
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-primary" />
+              <span className="text-sm font-bold text-foreground">
+                {lang === "bn" ? "সুপার অ্যাডমিন প্যানেল" : "Super Admin panel"}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="relative" ref={notifRef}>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="relative h-9 w-9 rounded-full"
+                onClick={() => {
+                  const next = !notifOpen;
+                  setNotifOpen(next);
+                  setProfileOpen(false);
+                  if (next && unreadCount > 0) {
+                    setNotifications((prev) => prev.map((n) => (n.seen ? n : { ...n, seen: true })));
+                    fetch("/api/admin/notifications", { method: "PATCH" }).catch(() => undefined);
+                  }
+                }}
+                title={lang === "bn" ? "নোটিফিকেশন" : "Notifications"}
+                aria-label={lang === "bn" ? "নোটিফিকেশন" : "Notifications"}
+              >
+                <Bell className="h-4 w-4" />
+                {unreadCount > 0 && (
+                  <span className="font-digits absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold leading-none text-white shadow">
+                    {fmtDigits(unreadCount > 99 ? "99+" : unreadCount, lang)}
+                  </span>
+                )}
+              </Button>
+
+              {notifOpen && (
+                <div className="absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-xl sm:w-96">
+                  <div className="flex items-center justify-between gap-2 border-b px-3.5 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold">{lang === "bn" ? "নোটিফিকেশন" : "Notifications"}</span>
+                      {notifications.length > 0 && (
+                        <span className="font-digits rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">
+                          {fmtDigits(notifications.length, lang)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {notifPermission === "default" && (
+                        <button
+                          type="button"
+                          onClick={requestSystemNotif}
+                          className="rounded-md bg-[#0a7cff]/10 px-2 py-1 text-[11px] font-semibold text-[#0a7cff] transition-colors hover:bg-[#0a7cff]/20"
+                        >
+                          {lang === "bn" ? "সিস্টেম অ্যালার্ট চালু" : "Enable Alerts"}
+                        </button>
+                      )}
+                      {notifications.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNotifications([]);
+                            fetch("/api/admin/notifications", { method: "DELETE" }).catch(() => undefined);
+                          }}
+                          className="rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                        >
+                          {lang === "bn" ? "মুছুন" : "Clear"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="max-h-80 divide-y divide-border/60 overflow-y-auto">
+                    {notifications.length === 0 ? (
+                      <div className="px-4 py-8 text-center text-xs text-muted-foreground">
+                        {lang === "bn" ? "এখনো কোনো নোটিফিকেশন নেই।" : "No notifications yet."}
+                      </div>
+                    ) : (
+                      notifications.map((n) => (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => {
+                            setNotifOpen(false);
+                            router.push(n.href);
+                          }}
+                          className="flex w-full items-start gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-accent/70"
+                        >
+                          <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#0a7cff]/10 text-[#0a7cff]">
+                            {n.type === "payment" ? (
+                              <ReceiptText className="h-4 w-4" />
+                            ) : n.type === "sms" ? (
+                              <MessageSquareText className="h-4 w-4" />
+                            ) : n.type === "wallet" ? (
+                              <CreditCard className="h-4 w-4" />
+                            ) : n.type === "website" ? (
+                              <KeyRound className="h-4 w-4" />
+                            ) : (
+                              <Settings className="h-4 w-4" />
+                            )}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-semibold text-foreground">
+                              {lang === "bn" ? n.titleBn : n.titleEn}
+                            </span>
+                            <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
+                              {lang === "bn" ? n.bodyBn : n.bodyEn}
+                            </span>
+                            <span className="font-digits mt-1 block text-[10px] text-muted-foreground/80">
+                              {fmtTime(new Date(n.at).toISOString(), lang)}
+                            </span>
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="relative" ref={themeRef}>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="h-9 w-9 rounded-full"
+                onClick={() => {
+                  setThemeOpen((v) => !v);
+                  setNotifOpen(false);
+                  setProfileOpen(false);
+                }}
+                title={lang === "bn" ? "থিম পরিবর্তন করুন" : "Change Theme"}
+                aria-label={lang === "bn" ? "থিম পরিবর্তন করুন" : "Change Theme"}
+              >
+                {resolvedTheme === "dark" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+              </Button>
+
+              {themeOpen && (
+                <div className="absolute right-0 z-50 mt-2 w-48 overflow-hidden rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-xl">
+                  <div className="border-b px-2.5 py-2 text-xs font-bold">
+                    {lang === "bn" ? "থিম" : "Theme"}
+                  </div>
+                  <div className="mt-1 space-y-0.5">
+                    {(
+                      [
+                        { id: "system", labelBn: "সিস্টেম অনুযায়ী", labelEn: "System", icon: <Monitor className="h-4 w-4" /> },
+                        { id: "light", labelBn: "লাইট", labelEn: "Light", icon: <Sun className="h-4 w-4" /> },
+                        { id: "dark", labelBn: "ডার্ক", labelEn: "Dark", icon: <Moon className="h-4 w-4" /> },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setTheme(opt.id);
+                          setThemeOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition-colors hover:bg-accent"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <span className="text-muted-foreground">{opt.icon}</span>
+                          <span>{lang === "bn" ? opt.labelBn : opt.labelEn}</span>
+                        </span>
+                        {theme === opt.id && <Check className="h-3.5 w-3.5 text-[#0a7cff]" />}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="relative" ref={profileRef}>
+              <button
+                type="button"
+                onClick={() => setProfileOpen((v) => !v)}
+                className="flex items-center gap-2 rounded-full border bg-card py-1 pl-1.5 pr-3 text-sm font-semibold shadow-sm transition-colors hover:bg-accent"
+              >
+                <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-r from-[#0a7cff] to-[#0b35c8] text-xs font-bold text-white">
+                  <User className="h-3.5 w-3.5" />
+                </span>
+                <span className="hidden sm:inline">Admin</span>
+                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+              </button>
+
+              {profileOpen && (
+                <div className="absolute right-0 z-50 mt-2 w-48 rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-lg">
+                  <div className="border-b px-2.5 py-2 text-xs">
+                    <div className="font-bold">Admin</div>
+                    <div className="text-muted-foreground">RFC Pay Gateway</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => selectTab("websites")}
+                    className="mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-accent"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    {lang === "bn" ? "এপিআই কী ও ব্র্যান্ড" : "API Keys & Brands"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectTab("settings")}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-accent"
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                    {lang === "bn" ? "সেটিংস" : "Settings"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={load}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-accent"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {lang === "bn" ? "রিফ্রেশ" : "Refresh data"}
+                  </button>
+                  <div className="my-1 border-t" />
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-red-600 hover:bg-red-500/10"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    {lang === "bn" ? "লগআউট" : "Sign out"}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </header>
+
+        <div className="saas-content space-y-5">
+          {/* ══════════════════ TAB: DASHBOARD ══════════════════ */}
+          {tab === "dashboard" && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <div className="mb-1.5 inline-flex items-center gap-2 rounded-full border border-border bg-card/70 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#0a7cff]" />
+                    {lang === "bn" ? "ওভারভিউ" : "OVERVIEW"}
+                  </div>
+                  <h1 className="text-2xl font-bold tracking-tight">
+                    {lang === "bn" ? "ড্যাশবোর্ড" : "Dashboard"}
+                  </h1>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {lang === "bn"
+                      ? "ভেরিফাইড পেমেন্ট, অর্ডার সেশন, প্রোভাইডার শেয়ার এবং লাইভ SMS অটোমেশনের সারসংক্ষেপ।"
+                      : "Real-time overview of verified payments, order sessions, provider share, and SMS matching."}
+                  </p>
+                </div>
+
+                {/* Date Filter Controls */}
+                <DashboardDatePicker
+                  period={dashPeriod}
+                  onPeriodChange={setDashPeriod}
+                  day={dashDay}
+                  onDayChange={setDashDay}
+                  month={dashMonth}
+                  onMonthChange={setDashMonth}
+                  year={dashYear}
+                  onYearChange={setDashYear}
+                  lang={lang}
+                />
+              </div>
+
+              <StatGlowGrid items={dashboardStats} lang={lang} loading={initialLoading} />
+
+              {/* Charts Row */}
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+                {/* Bar Chart: Revenue Trend */}
+                <Card className="lg:col-span-2">
+                  <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-3">
+                    <div>
+                      <CardTitle className="flex items-center gap-2 text-base">
+                        <BarChart3 className="h-4 w-4 text-[#0a7cff]" />
+                        {lang === "bn" ? "পেমেন্ট ভলিউম চার্ট" : "Payment Volume Trend"}
+                      </CardTitle>
+                      <CardDescription className="mt-0.5">
+                        {lang === "bn"
+                          ? "নির্বাচিত সময়ের ভেরিফাইড পেমেন্ট ভলিউম"
+                          : "Verified payment volume across the selected period"}
+                      </CardDescription>
+                    </div>
+                    <Badge variant="outline" className="font-digits text-xs">
+                      ৳{fmtDigits(dashData.paidVolume.toFixed(0), lang)} · {fmtDigits(dashData.paidCount, lang)}{" "}
+                      {lang === "bn" ? "টি" : "orders"}
+                    </Badge>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="relative flex h-52 items-end gap-1.5 rounded-xl border border-border/60 bg-muted/15 px-3 pb-7 pt-6">
+                      {dashData.buckets.map((b, idx) => {
+                        const pct = Math.max(b.amount > 0 ? 8 : 3, Math.round((b.amount / dashData.maxAmount) * 100));
+                        const isHovered = hoveredBar === idx;
+                        return (
+                          <div
+                            key={`${b.label}-${idx}`}
+                            onMouseEnter={() => setHoveredBar(idx)}
+                            onMouseLeave={() => setHoveredBar(null)}
+                            className="group relative flex h-full flex-1 flex-col items-center justify-end"
+                          >
+                            {isHovered && (
+                              <div className="font-digits pointer-events-none absolute -top-2 z-20 whitespace-nowrap rounded-lg border bg-popover px-2 py-1 text-[11px] font-semibold text-popover-foreground shadow-md">
+                                ৳{fmtDigits(b.amount.toFixed(0), lang)} · {fmtDigits(b.count, lang)}{" "}
+                                {lang === "bn" ? "টি" : "tx"}
+                              </div>
+                            )}
+                            <div
+                              style={{ height: `${pct}%` }}
+                              className={`w-full max-w-[26px] rounded-t-md transition-all duration-200 ${
+                                b.amount > 0
+                                  ? "bg-gradient-to-t from-[#0b35c8] to-[#0a7cff] group-hover:brightness-110"
+                                  : "bg-muted-foreground/20"
+                              }`}
+                            />
+                            <span className="font-digits absolute -bottom-5 text-[10px] text-muted-foreground">
+                              {dashData.buckets.length > 16 && idx % 3 !== 0 ? "" : fmtDigits(b.label, lang)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </CardContent>
+                </Card>
+
+                {/* Donut + Breakdown: Provider Share */}
+                <Card>
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base">
+                      {lang === "bn" ? "প্রোভাইডার শেয়ার" : "Provider Share"}
+                    </CardTitle>
+                    <CardDescription className="mt-0.5">
+                      {lang === "bn" ? "বিকাশ, নগদ ও রকেট অনুযায়ী পেমেন্ট" : "Payment split across MFS providers"}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div className="flex items-center justify-center py-1">
+                      <div className="relative flex h-32 w-32 items-center justify-center">
+                        <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90">
+                          <circle cx="50" cy="50" r="38" fill="none" stroke="currentColor" strokeWidth="12" className="text-muted/30" />
+                          {(() => {
+                            const circ = 2 * Math.PI * 38;
+                            let offset = 0;
+                            return dashData.methodShare.map((item) => {
+                              if (item.pct <= 0) return null;
+                              const dash = (item.pct / 100) * circ;
+                              const el = (
+                                <circle
+                                  key={item.method}
+                                  cx="50"
+                                  cy="50"
+                                  r="38"
+                                  fill="none"
+                                  stroke={item.color}
+                                  strokeWidth="12"
+                                  strokeDasharray={`${dash} ${circ - dash}`}
+                                  strokeDashoffset={-offset}
+                                  strokeLinecap="round"
+                                />
+                              );
+                              offset += dash;
+                              return el;
+                            });
+                          })()}
+                        </svg>
+                        <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                          <span className="font-digits text-sm font-bold">
+                            ৳{fmtDigits(dashData.paidVolume.toFixed(0), lang)}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground">
+                            {lang === "bn" ? "মোট ভলিউম" : "Total"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {dashData.methodShare.map((item) => (
+                        <div key={item.method} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="flex items-center gap-2.5 font-medium">
+                              <span className="inline-flex w-12 shrink-0 items-center justify-center">
+                                <ProviderLogo method={item.method} size={18} />
+                              </span>
+                              {providerLabel(item.method)}
+                            </span>
+                            <span className="font-digits text-muted-foreground">
+                              ৳{fmtDigits(item.amount.toFixed(0), lang)} ({fmtDigits(item.pct, lang)}%)
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted/40">
+                            <div
+                              className="h-full rounded-full transition-all duration-300"
+                              style={{ width: `${item.pct}%`, backgroundColor: item.color }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </CardContent>
+                </Card>
+              </div>
+
+              {/* Recent Payments & Live SMS Feed */}
+              <div className="grid2">
+                <Card>
+                  <CardHeader className="flex-row items-center justify-between space-y-0">
+                    <CardTitle className="text-base">{lang === "bn" ? "সাম্প্রতিক পেমেন্ট" : "Recent Payments"}</CardTitle>
+                    <Button type="button" variant="outline" size="sm" onClick={() => selectTab("transactions")}>
+                      {lang === "bn" ? "সব দেখুন →" : "View all →"}
+                    </Button>
+                  </CardHeader>
+                  <CardContent>
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>{lang === "bn" ? "ওয়েবসাইট / অর্ডার" : "Website / Order"}</TableHead>
+                          <TableHead>{lang === "bn" ? "প্রোভাইডার" : "Provider"}</TableHead>
+                          <TableHead>{lang === "bn" ? "পরিমাণ" : "Amount"}</TableHead>
+                          <TableHead>{lang === "bn" ? "অবস্থা" : "Status"}</TableHead>
+                          <TableHead className="text-right">{lang === "bn" ? "অ্যাকশন" : "Action"}</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {dashData.fp.slice(0, 5).map((p) => (
+                          <TableRow key={p.id}>
+                            <TableCell>
+                              <div className="site-chip">
+                                {p.websiteLogoUrl ? (
+                                  // eslint-disable-next-line @next/next/no-img-element
+                                  <img src={p.websiteLogoUrl} alt={p.websiteName || ""} className="site-avatar" />
+                                ) : (
+                                  <div className="site-avatar">{(p.websiteName || "D").slice(0, 1).toUpperCase()}</div>
+                                )}
+                                <div>
+                                  <div className="font-medium">{p.websiteName || (lang === "bn" ? "সরাসরি" : "Direct")}</div>
+                                  <div className="font-digits text-xs text-muted-foreground">{p.orderId}</div>
+                                </div>
+                              </div>
+                            </TableCell>
+                            <TableCell><ProviderPill method={p.method as Method} /></TableCell>
+                            <TableCell className="font-digits text-sm">৳{fmtDigits(p.amount, lang)}</TableCell>
+                            <TableCell>
+                              <Badge variant={statusBadgeVariant(p.status)}>
+                                {p.status === "paid"
+                                  ? lang === "bn" ? "পেইড" : "Paid"
+                                  : p.status === "pending"
+                                    ? lang === "bn" ? "পেন্ডিং" : "Pending"
+                                    : lang === "bn" ? "মেয়াদোত্তীর্ণ" : "Expired"}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <a
+                                href={`/pay/${p.id}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center justify-center p-1 text-blue-500 transition-colors hover:text-blue-400"
+                                title={lang === "bn" ? "চেকআউট খুলুন" : "Open checkout"}
+                              >
+                                <ExternalLink className="h-4 w-4" />
+                              </a>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                        {dashData.fp.length === 0 && (
+                          <TableRow>
+                            <TableCell colSpan={5} className="py-6 text-center text-muted-foreground">
+                              {lang === "bn" ? "এই সময়ে কোনো পেমেন্ট নেই।" : "No payments in this period."}
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                  </CardContent>
+                </Card>
+
+                <Card>
+                  <CardHeader className="flex-row items-center justify-between space-y-0">
+                    <CardTitle className="text-base">{lang === "bn" ? "লাইভ এসএমএস ফিড" : "Live SMS Feed"}</CardTitle>
+                    <Button type="button" variant="outline" size="sm" onClick={() => selectTab("sms")}>
+                      {lang === "bn" ? "সব দেখুন →" : "View all →"}
+                    </Button>
+                  </CardHeader>
+                  <CardContent>
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>{lang === "bn" ? "সেন্ডার" : "Sender"}</TableHead>
+                          <TableHead>{lang === "bn" ? "অবস্থা" : "Status"}</TableHead>
+                          <TableHead>{lang === "bn" ? "পরিমাণ" : "Amount"}</TableHead>
+                          <TableHead>TrxID</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {dashData.fs.slice(0, 5).map((s) => (
+                          <TableRow key={s.id}>
+                            <TableCell className="font-digits text-sm text-muted-foreground">{s.senderId}</TableCell>
+                            <TableCell>
+                              <Badge variant={statusBadgeVariant(s.status)}>
+                                {s.status === "MATCHED"
+                                  ? lang === "bn" ? "ম্যাচড" : "Matched"
+                                  : s.status === "PARSED"
+                                    ? lang === "bn" ? "পার্সড" : "Parsed"
+                                    : s.status === "REJECTED"
+                                      ? lang === "bn" ? "রিজেক্টেড" : "Rejected"
+                                      : lang === "bn" ? "আনপার্সড" : "Unparsed"}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="font-digits text-sm">{s.amount ? `৳${fmtDigits(s.amount, lang)}` : "—"}</TableCell>
+                            <TableCell className="font-digits text-sm text-muted-foreground">{s.trxId ?? "—"}</TableCell>
+                          </TableRow>
+                        ))}
+                        {dashData.fs.length === 0 && (
+                          <TableRow>
+                            <TableCell colSpan={4} className="py-6 text-center text-muted-foreground">
+                              {lang === "bn" ? "এই সময়ে কোনো এসএমএস লগ নেই।" : "No SMS logs in this period."}
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                  </CardContent>
+                </Card>
+              </div>
+            </div>
+          )}
+
+          {/* ══════════════════ TAB: API KEYS & BRANDS ══════════════════ */}
+          {tab === "websites" && (
+            <>
+              <SectionScaffold
+                eyebrow={lang === "bn" ? "মার্চেন্ট ইন্টিগ্রেশন" : "MERCHANT INTEGRATION"}
+                title={lang === "bn" ? "এপিআই কী ও ব্র্যান্ড" : "API Keys & Brands"}
+                loading={initialLoading}
+                subtitle={
+                  lang === "bn"
+                    ? "এখান থেকে API Key তৈরি করে আপনার মেইন ওয়েবসাইটে ব্যবহার করুন। ব্র্যান্ডের নাম, লোগো ও সাপোর্ট নম্বর চেকআউটে দেখা যাবে।"
+                    : "Generate API keys for your main websites. Brand name, logo, and support number appear automatically on checkout."
+                }
+                action={
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" variant="outline" onClick={() => setDocsModalOpen(true)}>
+                      <Code2 className="h-4 w-4" />
+                      {lang === "bn" ? "ইন্টিগ্রেশন গাইড" : "API Guide"}
+                    </Button>
+                    <Button type="button" onClick={() => { setSiteErrors({}); setSiteModalOpen(true); }}>
+                      <Plus className="h-4 w-4" />
+                      {lang === "bn" ? "নতুন API Key তৈরি" : "Generate API Key"}
+                    </Button>
+                  </div>
+                }
+                stats={[
+                  {
+                    label: lang === "bn" ? "মোট API Key" : "Total API Keys",
+                    value: websites.length,
+                    sub: lang === "bn" ? "সব নিবন্ধিত ব্র্যান্ড" : "All registered brands",
+                    icon: <KeyRound className="h-4 w-4" />,
+                    tone: "blue",
+                  },
+                  {
+                    label: lang === "bn" ? "সক্রিয় কী" : "Active Keys",
+                    value: websites.filter((w) => w.isActive).length,
+                    sub: lang === "bn" ? "পেমেন্ট গ্রহণ করছে" : "Accepting payments",
+                    icon: <Check className="h-4 w-4" />,
+                    tone: "emerald",
+                  },
+                  {
+                    label: lang === "bn" ? "পজ করা কী" : "Paused Keys",
+                    value: websites.filter((w) => !w.isActive).length,
+                    sub: lang === "bn" ? "সাময়িক বন্ধ" : "Temporarily disabled",
+                    icon: <Clock className="h-4 w-4" />,
+                    tone: "amber",
+                  },
+                  {
+                    label: lang === "bn" ? "মোট অর্ডার" : "Total Orders",
+                    value: websites.reduce((a, w) => a + w.paymentsCount, 0),
+                    sub: lang === "bn" ? "সব ওয়েবসাইট মিলে" : "Across all websites",
+                    icon: <ReceiptText className="h-4 w-4" />,
+                    tone: "cyan",
+                  },
+                ]}
+                filters={
+                  <Select
+                    value={siteStatusFilter || "__all__"}
+                    onValueChange={(v) => {
+                      setSiteStatusFilter(v === "__all__" ? "" : (v as "active" | "paused"));
+                      setSitePage(1);
+                    }}
+                  >
+                    <SelectTrigger className="w-[170px]">
+                      <SelectValue placeholder={lang === "bn" ? "সব অবস্থা" : "All statuses"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__all__">{lang === "bn" ? "সব অবস্থা" : "All statuses"}</SelectItem>
+                      <SelectItem value="active">{lang === "bn" ? "সক্রিয়" : "Active"}</SelectItem>
+                      <SelectItem value="paused">{lang === "bn" ? "পজড" : "Paused"}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                }
+                pagination={{
+                  page: sitePage,
+                  pageSize: PAGE_SIZE,
+                  total: filteredWebsites.length,
+                  lang,
+                  onPageChange: setSitePage,
+                }}
+              >
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{lang === "bn" ? "ব্র্যান্ড / ওয়েবসাইট" : "Brand / Website"}</TableHead>
+                      <TableHead>{lang === "bn" ? "সাপোর্ট" : "Support"}</TableHead>
+                      <TableHead>{lang === "bn" ? "API Key" : "API Key (x-api-key)"}</TableHead>
+                      <TableHead>{lang === "bn" ? "অর্ডার" : "Orders"}</TableHead>
+                      <TableHead>{lang === "bn" ? "অবস্থা" : "Status"}</TableHead>
+                      <TableHead className="text-right">{lang === "bn" ? "অ্যাকশন" : "Action"}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {pagedWebsites.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                          {lang === "bn" ? "এখনো কোনো API Key তৈরি করা হয়নি।" : "No API keys generated yet."}
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {pagedWebsites.map((w) => (
+                      <TableRow key={w.id}>
+                        <TableCell>
+                          <div className="site-chip">
+                            {w.logoUrl ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img src={w.logoUrl} alt={w.name} className="site-avatar" />
+                            ) : (
+                              <div className="site-avatar">{w.name.slice(0, 1).toUpperCase()}</div>
+                            )}
+                            <div>
+                              <div className="font-medium">{w.name}</div>
+                              {w.domain && <div className="text-xs text-muted-foreground">{w.domain}</div>}
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell className="font-digits text-sm text-muted-foreground">{w.supportNumber || "—"}</TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-1.5">
+                            <code className="font-digits rounded bg-muted px-2 py-0.5 text-xs">{w.apiKey.slice(0, 16)}…</code>
+                            <button
+                              type="button"
+                              onClick={() => copyText(w.apiKey, w.id)}
+                              className="p-1 text-muted-foreground transition-colors hover:text-foreground"
+                              title={lang === "bn" ? "কপি করুন" : "Copy"}
+                            >
+                              {copiedId === w.id ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4" />}
+                            </button>
+                          </div>
+                        </TableCell>
+                        <TableCell className="font-digits text-sm text-muted-foreground">{fmtDigits(w.paymentsCount, lang)}</TableCell>
+                        <TableCell>
+                          <button type="button" onClick={() => toggleWebsite(w)} className="cursor-pointer">
+                            <Badge variant={w.isActive ? "success" : "outline"}>
+                              {w.isActive ? (lang === "bn" ? "সক্রিয়" : "Active") : (lang === "bn" ? "পজড" : "Paused")}
+                            </Badge>
+                          </button>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget({ kind: "website", item: w })}
+                            className="inline-flex items-center justify-center p-1 text-red-500 transition-colors hover:text-red-400"
+                            aria-label={lang === "bn" ? "ডিলিট" : "Delete"}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </SectionScaffold>
+
+              {/* Modal: Generate API Key */}
+              <AppModal
+                open={siteModalOpen}
+                onOpenChange={setSiteModalOpen}
+                title={lang === "bn" ? "নতুন API Key তৈরি করুন" : "Generate API Key"}
+                description={
+                  lang === "bn"
+                    ? "কোন ওয়েবসাইটে ব্যবহার করবেন তার নাম, ডোমেইন, লোগো ও সাপোর্ট নম্বর দিন।"
+                    : "Enter the target website name, domain, logo, and support number."
+                }
+                footer={
+                  <>
+                    <Button type="button" variant="outline" onClick={() => setSiteModalOpen(false)}>
+                      {lang === "bn" ? "বাতিল" : "Cancel"}
+                    </Button>
+                    <Button type="submit" form="create-website-form" loading={busy}>
+                      {!busy && <KeyRound className="h-4 w-4" />}
+                      {busy
+                        ? lang === "bn" ? "তৈরি হচ্ছে…" : "Generating…"
+                        : lang === "bn" ? "API Key তৈরি করুন" : "Generate API Key"}
+                    </Button>
+                  </>
+                }
+              >
+                <form id="create-website-form" onSubmit={onCreateWebsite} className="space-y-3.5" noValidate>
+                  <div className="space-y-1.5">
+                    <Label>{lang === "bn" ? "ব্র্যান্ড / দোকানের নাম *" : "Brand / Store Name *"}</Label>
+                    <Input
+                      className={siteErrors.name ? "input-invalid" : ""}
+                      value={siteForm.name}
+                      onChange={(e) => {
+                        setSiteForm({ ...siteForm, name: e.target.value });
+                        if (siteErrors.name) setSiteErrors({ ...siteErrors, name: "" });
+                      }}
+                      placeholder={lang === "bn" ? "যেমন: RFC Gadget" : "e.g. RFC Gadget"}
+                    />
+                    {siteErrors.name && <p className="field-error">{siteErrors.name}</p>}
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label>{lang === "bn" ? "ওয়েবসাইট URL / ডোমেইন" : "Target Website URL / Domain"}</Label>
+                      <Input
+                        className={siteErrors.domain ? "input-invalid" : ""}
+                        value={siteForm.domain}
+                        onChange={(e) => {
+                          setSiteForm({ ...siteForm, domain: e.target.value });
+                          if (siteErrors.domain) setSiteErrors({ ...siteErrors, domain: "" });
+                        }}
+                        placeholder="https://mystore.com"
+                      />
+                      {siteErrors.domain && <p className="field-error">{siteErrors.domain}</p>}
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>{lang === "bn" ? "সাপোর্ট নম্বর" : "Support Number"}</Label>
+                      <Input
+                        className={`font-digits ${siteErrors.supportNumber ? "input-invalid" : ""}`}
+                        value={siteForm.supportNumber}
+                        onChange={(e) => {
+                          setSiteForm({ ...siteForm, supportNumber: e.target.value });
+                          if (siteErrors.supportNumber) setSiteErrors({ ...siteErrors, supportNumber: "" });
+                        }}
+                        placeholder="01712345678"
+                      />
+                      {siteErrors.supportNumber && <p className="field-error">{siteErrors.supportNumber}</p>}
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>{lang === "bn" ? "ব্র্যান্ড লোগো URL" : "Brand Logo URL"}</Label>
+                    <Input
+                      className={siteErrors.logoUrl ? "input-invalid" : ""}
+                      value={siteForm.logoUrl}
+                      onChange={(e) => {
+                        setSiteForm({ ...siteForm, logoUrl: e.target.value });
+                        if (siteErrors.logoUrl) setSiteErrors({ ...siteErrors, logoUrl: "" });
+                      }}
+                      placeholder="https://mystore.com/logo.png"
+                    />
+                    {siteErrors.logoUrl && <p className="field-error">{siteErrors.logoUrl}</p>}
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>{lang === "bn" ? "ওয়েবহুক URL" : "Webhook URL"}</Label>
+                    <Input
+                      className={siteErrors.webhookUrl ? "input-invalid" : ""}
+                      value={siteForm.webhookUrl}
+                      onChange={(e) => {
+                        setSiteForm({ ...siteForm, webhookUrl: e.target.value });
+                        if (siteErrors.webhookUrl) setSiteErrors({ ...siteErrors, webhookUrl: "" });
+                      }}
+                      placeholder="https://mystore.com/api/payment-webhook"
+                    />
+                    {siteErrors.webhookUrl && <p className="field-error">{siteErrors.webhookUrl}</p>}
+                  </div>
+                </form>
+              </AppModal>
+
+              {/* Modal: API Integration Guide */}
+              <AppModal
+                open={docsModalOpen}
+                onOpenChange={setDocsModalOpen}
+                title={lang === "bn" ? "মেইন ওয়েবসাইট ইন্টিগ্রেশন" : "Main Website Integration"}
+                description={
+                  lang === "bn" ? (
+                    <>
+                      আপনার মেইন ওয়েবসাইটের ব্যাকএন্ড থেকে কপি করা <code>x-api-key</code> দিয়ে এই এন্ডপয়েন্ট কল করুন।
+                    </>
+                  ) : (
+                    <>
+                      Call this endpoint from your main website backend using the copied <code>x-api-key</code>.
+                    </>
+                  )
+                }
+                footer={
+                  <>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() =>
+                        copyText(
+                          `POST /api/payments/create\nHeaders:\n  Content-Type: application/json\n  x-api-key: <YOUR_COPIED_API_KEY>\n\nBody:\n{\n  "orderId": "ORD-1001",\n  "amount": 500,\n  "method": "bkash",\n  "senderNumber": "01712345678",\n  "customerName": "Novelo"\n}`,
+                          "integration-docs",
+                        )
+                      }
+                    >
+                      {copiedId === "integration-docs" ? (
+                        <Check className="h-4 w-4 text-emerald-500" />
+                      ) : (
+                        <Copy className="h-4 w-4" />
+                      )}
+                      {copiedId === "integration-docs"
+                        ? lang === "bn" ? "কপি হয়েছে" : "Copied"
+                        : lang === "bn" ? "কোড কপি করুন" : "Copy Code"}
+                    </Button>
+                    <Button type="button" variant="outline" onClick={() => setDocsModalOpen(false)}>
+                      {lang === "bn" ? "বন্ধ করুন" : "Close"}
+                    </Button>
+                  </>
+                }
+              >
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyText(
+                        `POST /api/payments/create\nHeaders:\n  Content-Type: application/json\n  x-api-key: <YOUR_COPIED_API_KEY>\n\nBody:\n{\n  "orderId": "ORD-1001",\n  "amount": 500,\n  "method": "bkash",\n  "senderNumber": "01712345678",\n  "customerName": "Novelo"\n}`,
+                        "integration-docs",
+                      )
+                    }
+                    className="absolute right-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/80 bg-slate-900/90 text-slate-300 transition-colors hover:bg-slate-800 hover:text-white"
+                    title={lang === "bn" ? "কপি করুন" : "Copy"}
+                    aria-label={lang === "bn" ? "কপি করুন" : "Copy"}
+                  >
+                    {copiedId === "integration-docs" ? (
+                      <Check className="h-4 w-4 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-4 w-4" />
+                    )}
+                  </button>
+                  <pre className="m-0 max-h-[300px] overflow-auto rounded-xl border border-slate-800 bg-slate-950/90 p-4 pr-12 font-mono text-xs leading-relaxed text-slate-200">{`POST /api/payments/create
+Headers:
+  Content-Type: application/json
+  x-api-key: <YOUR_COPIED_API_KEY>
+
+Body:
+{
+  "orderId": "ORD-1001",
+  "amount": 500,
+  "method": "bkash",
+  "senderNumber": "01712345678",
+  "customerName": "Novelo"
+}`}</pre>
+                </div>
+              </AppModal>
+            </>
+          )}
+
+          {/* ══════════════════ TAB: WALLETS & NUMBERS ══════════════════ */}
+          {tab === "wallets" && (
+            <>
+              <SectionScaffold
+                eyebrow={lang === "bn" ? "পেমেন্ট রিসিভার নম্বর" : "RECEIVER WALLETS"}
+                title={lang === "bn" ? "ওয়ালেট ও নম্বর" : "Wallets & Numbers"}
+                loading={initialLoading}
+                subtitle={
+                  lang === "bn"
+                    ? "প্রোভাইডার সিলেক্ট করে আপনার পার্সোনাল বা এজেন্ট নম্বর যোগ করুন।"
+                    : "Manage your bKash, Nagad, and Rocket receiver numbers."
+                }
+                action={
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      setEditingWallet(null);
+                      setWalletForm({ method: "bkash", number: "", label: "Personal" });
+                      setWalletErrors({});
+                      setWalletModalOpen(true);
+                    }}
+                  >
+                    <Plus className="h-4 w-4" />
+                    {lang === "bn" ? "নম্বর যোগ করুন" : "Add Number"}
+                  </Button>
+                }
+                stats={[
+                  {
+                    label: lang === "bn" ? "মোট নম্বর" : "Total Numbers",
+                    value: wallets.length,
+                    sub: lang === "bn" ? `সক্রিয়: ${wallets.filter((w) => w.isActive).length}` : `Active: ${wallets.filter((w) => w.isActive).length}`,
+                    icon: <Wallet className="h-4 w-4" />,
+                    tone: "blue",
+                  },
+                  {
+                    label: lang === "bn" ? "বিকাশ" : "bKash",
+                    value: wallets.filter((w) => w.method === "bkash" && w.isActive).length,
+                    sub: lang === "bn" ? "সক্রিয় বিকাশ নম্বর" : "Active bKash",
+                    icon: <CreditCard className="h-4 w-4" />,
+                    tone: "bkash",
+                  },
+                  {
+                    label: lang === "bn" ? "নগদ" : "Nagad",
+                    value: wallets.filter((w) => w.method === "nagad" && w.isActive).length,
+                    sub: lang === "bn" ? "সক্রিয় নগদ নম্বর" : "Active Nagad",
+                    icon: <CreditCard className="h-4 w-4" />,
+                    tone: "nagad",
+                  },
+                  {
+                    label: lang === "bn" ? "রকেট" : "Rocket",
+                    value: wallets.filter((w) => w.method === "rocket" && w.isActive).length,
+                    sub: lang === "bn" ? "সক্রিয় রকেট নম্বর" : "Active Rocket",
+                    icon: <CreditCard className="h-4 w-4" />,
+                    tone: "rocket",
+                  },
+                ]}
+                filters={
+                  <>
+                    <Select
+                      value={walletMethodFilter || "__all__"}
+                      onValueChange={(v) => {
+                        setWalletMethodFilter(v === "__all__" ? "" : (v as Method));
+                        setWalletPage(1);
+                      }}
+                    >
+                      <SelectTrigger className="w-[155px]">
+                        <SelectValue placeholder="All providers" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__all__">{lang === "bn" ? "সব প্রোভাইডার" : "All providers"}</SelectItem>
+                        {METHODS.map((m) => (
+                          <SelectItem key={m} value={m}>{providerLabel(m)}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+
+                    <Select
+                      value={walletStatusFilter || "__all__"}
+                      onValueChange={(v) => {
+                        setWalletStatusFilter(v === "__all__" ? "" : (v as "active" | "paused"));
+                        setWalletPage(1);
+                      }}
+                    >
+                      <SelectTrigger className="w-[155px]">
+                        <SelectValue placeholder="All statuses" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__all__">{lang === "bn" ? "সব অবস্থা" : "All statuses"}</SelectItem>
+                        <SelectItem value="active">{lang === "bn" ? "সক্রিয়" : "Active"}</SelectItem>
+                        <SelectItem value="paused">{lang === "bn" ? "পজড" : "Paused"}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </>
+                }
+                pagination={{
+                  page: walletPage,
+                  pageSize: PAGE_SIZE,
+                  total: filteredWallets.length,
+                  lang,
+                  onPageChange: setWalletPage,
+                }}
+              >
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{lang === "bn" ? "সময়" : "Added"}</TableHead>
+                      <TableHead>{lang === "bn" ? "প্রোভাইডার" : "Provider"}</TableHead>
+                      <TableHead>{lang === "bn" ? "নম্বর" : "Number"}</TableHead>
+                      <TableHead>{lang === "bn" ? "লেবেল" : "Label"}</TableHead>
+                      <TableHead>{lang === "bn" ? "অবস্থা" : "Status"}</TableHead>
+                      <TableHead className="text-right">{lang === "bn" ? "অ্যাকশন" : "Action"}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {pagedWallets.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                          {lang === "bn" ? "কোনো নম্বর যোগ করা হয়নি।" : "No wallets added yet. Fallback Settings will be used."}
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {pagedWallets.map((w) => (
+                      <TableRow key={w.id}>
+                        <TableCell className="font-digits text-xs text-muted-foreground">{fmtTime(w.createdAt, lang)}</TableCell>
+                        <TableCell><ProviderPill method={w.method as Method} /></TableCell>
+                        <TableCell className="font-digits text-sm text-muted-foreground">{w.number}</TableCell>
+                        <TableCell className="text-sm text-muted-foreground">{w.label}</TableCell>
+                        <TableCell>
+                          <button type="button" onClick={() => toggleWallet(w)} className="cursor-pointer">
+                            <Badge variant={w.isActive ? "success" : "outline"}>
+                              {w.isActive ? (lang === "bn" ? "সক্রিয়" : "Active") : (lang === "bn" ? "পজড" : "Paused")}
+                            </Badge>
+                          </button>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingWallet(w);
+                                setWalletForm({
+                                  method: w.method as Method,
+                                  number: w.number,
+                                  label: w.label,
+                                });
+                                setWalletErrors({});
+                                setWalletModalOpen(true);
+                              }}
+                              className="inline-flex items-center justify-center p-1 text-blue-500 transition-colors hover:text-blue-400"
+                              aria-label={lang === "bn" ? "এডিট" : "Edit"}
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget({ kind: "wallet", item: w })}
+                              className="inline-flex items-center justify-center p-1 text-red-500 transition-colors hover:text-red-400"
+                              aria-label={lang === "bn" ? "ডিলিট" : "Delete"}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </SectionScaffold>
+
+              {/* Modal: Add / Edit MFS Number */}
+              <AppModal
+                open={walletModalOpen}
+                onOpenChange={(open) => {
+                  setWalletModalOpen(open);
+                  if (!open) setEditingWallet(null);
+                }}
+                title={
+                  editingWallet
+                    ? lang === "bn" ? "MFS নম্বর এডিট করুন" : "Edit MFS Number"
+                    : lang === "bn" ? "নতুন MFS নম্বর যোগ করুন" : "Add MFS Provider Number"
+                }
+                description={
+                  lang === "bn"
+                    ? "প্রোভাইডার সিলেক্ট করে আপনার পার্সোনাল নম্বর দিন।"
+                    : "Select a provider and enter your personal number."
+                }
+                footer={
+                  <>
+                    <Button type="button" variant="outline" onClick={() => setWalletModalOpen(false)}>
+                      {lang === "bn" ? "বাতিল" : "Cancel"}
+                    </Button>
+                    <Button type="submit" form="create-wallet-form" loading={busy}>
+                      {!busy && (editingWallet ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />)}
+                      {busy
+                        ? lang === "bn" ? "সেভ হচ্ছে…" : "Saving…"
+                        : editingWallet
+                          ? lang === "bn" ? "আপডেট করুন" : "Save Changes"
+                          : lang === "bn" ? "নম্বর যোগ করুন" : "Add Number"}
+                    </Button>
+                  </>
+                }
+              >
+                <form id="create-wallet-form" onSubmit={onCreateWallet} className="space-y-4" noValidate>
+                  <div className="space-y-2">
+                    <Label>{lang === "bn" ? "প্রোভাইডার সিলেক্ট করুন *" : "Select Provider *"}</Label>
+                    <div className="grid grid-cols-3 gap-2.5">
+                      {METHODS.map((m) => {
+                        const active = walletForm.method === m;
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            aria-label={LABEL[m]}
+                            onClick={() => {
+                              const next = { ...walletForm, method: m };
+                              setWalletForm(next);
+                              if (next.number.trim()) {
+                                const check = createWalletSchema.safeParse(next);
+                                setWalletErrors(
+                                  check.success ? {} : formatWalletErrors(extractFieldErrors(check.error), next.number, m),
+                                );
+                              }
+                            }}
+                            className={`flex h-16 items-center justify-center rounded-xl border p-2.5 transition-all ${
+                              active
+                                ? "border-[#0a7cff] bg-[#0a7cff]/10 ring-2 ring-[#0a7cff]/25 shadow-sm"
+                                : "border-slate-200 bg-slate-50 hover:bg-slate-100 dark:border-slate-700/80 dark:bg-[#131c31] dark:hover:bg-[#19243d]"
+                            }`}
+                          >
+                            <ProviderLogo method={m} size={36} />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label>{LABEL[walletForm.method]} {lang === "bn" ? "নম্বর *" : "Number *"}</Label>
+                      <Input
+                        className={`mono ${walletErrors.number ? "input-invalid" : ""}`}
+                        value={walletForm.number}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const next = { ...walletForm, number: val };
+                          setWalletForm(next);
+                          if (!val.trim()) {
+                            setWalletErrors((prev) => ({ ...prev, number: "" }));
+                          } else {
+                            const check = createWalletSchema.safeParse(next);
+                            setWalletErrors(
+                              check.success ? {} : formatWalletErrors(extractFieldErrors(check.error), val),
+                            );
+                          }
+                        }}
+                        placeholder={
+                          walletForm.method === "bkash"
+                            ? "01700000000"
+                            : walletForm.method === "nagad"
+                              ? "01800000000"
+                              : "019000000001"
+                        }
+                      />
+                      {walletErrors.number && <p className="field-error">{walletErrors.number}</p>}
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>{lang === "bn" ? "লেবেল (চেনার জন্য)" : "Label (Optional note)"}</Label>
+                      <Input
+                        className={walletErrors.label ? "input-invalid" : ""}
+                        value={walletForm.label}
+                        onChange={(e) => {
+                          const next = { ...walletForm, label: e.target.value };
+                          setWalletForm(next);
+                          if (next.number.trim()) {
+                            const check = createWalletSchema.safeParse(next);
+                            setWalletErrors(
+                              check.success ? {} : formatWalletErrors(extractFieldErrors(check.error), next.number),
+                            );
+                          }
+                        }}
+                        placeholder="Personal"
+                      />
+                      {walletErrors.label && <p className="field-error">{walletErrors.label}</p>}
+                    </div>
+                  </div>
+                </form>
+              </AppModal>
+            </>
+          )}
+
+          {/* ══════════════════ TAB: TRANSACTIONS ══════════════════ */}
+          {tab === "transactions" && (
+            <SectionScaffold
+              eyebrow={lang === "bn" ? "বিলিং ও পেমেন্ট" : "BILLING & PAYMENTS"}
+              title={lang === "bn" ? "লেনদেনের তালিকা" : "Payment Transactions"}
+              loading={initialLoading}
+              subtitle={
+                lang === "bn"
+                  ? "সব ওয়েবসাইট থেকে আসা পেমেন্ট সেশন, TrxID এবং ভেরিফিকেশন স্ট্যাটাস।"
+                  : "Every payment session across all connected websites, TrxIDs, and verification status."
+              }
+              stats={[
+                {
+                  label: lang === "bn" ? "মোট ভেরিফাইড" : "Verified Paid",
+                  value: `৳${stats.totalPaidVolume}`,
+                  sub: lang === "bn" ? `${stats.totalPaidCount} টি অর্ডার` : `${stats.totalPaidCount} orders`,
+                  icon: <Check className="h-4 w-4" />,
+                  tone: "emerald",
+                },
+                {
+                  label: lang === "bn" ? "পেন্ডিং" : "Pending",
+                  value: counts.PENDING ?? 0,
+                  sub: lang === "bn" ? "পেমেন্টের অপেক্ষায়" : "Awaiting transfer",
+                  icon: <Clock className="h-4 w-4" />,
+                  tone: "amber",
+                },
+                {
+                  label: lang === "bn" ? "মেয়াদোত্তীর্ণ" : "Expired",
+                  value: counts.EXPIRED ?? 0,
+                  sub: lang === "bn" ? "সময় শেষ" : "Timed out",
+                  icon: <ShieldAlert className="h-4 w-4" />,
+                  tone: "rose",
+                },
+                {
+                  label: lang === "bn" ? "মোট এন্ট্রি" : "Filtered Entries",
+                  value: payments.length,
+                  sub: lang === "bn" ? "বর্তমান ফিল্টার অনুযায়ী" : "Matching current filter",
+                  icon: <ReceiptText className="h-4 w-4" />,
+                  tone: "cyan",
+                },
+              ]}
+              filters={
+                <>
+                  <Select
+                    value={filters.websiteId || "__all__"}
+                    onValueChange={(v) => {
+                      setFilters({ ...filters, websiteId: v === "__all__" ? "" : v });
+                      setTxPage(1);
+                    }}
+                  >
+                    <SelectTrigger className="w-[175px]">
+                      <SelectValue placeholder="All websites" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__all__">{lang === "bn" ? "সব ওয়েবসাইট" : "All websites"}</SelectItem>
+                      {websites.map((w) => (
+                        <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+
+                  <Select
+                    value={filters.method || "__all__"}
+                    onValueChange={(v) => {
+                      setFilters({ ...filters, method: v === "__all__" ? "" : v });
+                      setTxPage(1);
+                    }}
+                  >
+                    <SelectTrigger className="w-[150px]">
+                      <SelectValue placeholder="All providers" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__all__">{lang === "bn" ? "সব প্রোভাইডার" : "All providers"}</SelectItem>
+                      {METHODS.map((m) => (
+                        <SelectItem key={m} value={m}>{providerLabel(m)}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+
+                  <Select
+                    value={filters.paymentStatus || "__all__"}
+                    onValueChange={(v) => {
+                      setFilters({ ...filters, paymentStatus: v === "__all__" ? "" : v });
+                      setTxPage(1);
+                    }}
+                  >
+                    <SelectTrigger className="w-[155px]">
+                      <SelectValue placeholder="All statuses" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__all__">{lang === "bn" ? "সব অবস্থা" : "All statuses"}</SelectItem>
+                      <SelectItem value="PENDING">{lang === "bn" ? "পেন্ডিং" : "Pending"}</SelectItem>
+                      <SelectItem value="PAID">{lang === "bn" ? "পেইড" : "Paid"}</SelectItem>
+                      <SelectItem value="EXPIRED">{lang === "bn" ? "মেয়াদোত্তীর্ণ" : "Expired"}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </>
+              }
+              pagination={{
+                page: txPage,
+                pageSize: PAGE_SIZE,
+                total: payments.length,
+                lang,
+                onPageChange: setTxPage,
+              }}
+            >
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{lang === "bn" ? "সময়" : "Time"}</TableHead>
+                    <TableHead>{lang === "bn" ? "ওয়েবসাইট" : "Source Website"}</TableHead>
+                    <TableHead>{lang === "bn" ? "অর্ডার" : "Order"}</TableHead>
+                    <TableHead>{lang === "bn" ? "প্রোভাইডার" : "Provider"}</TableHead>
+                    <TableHead>{lang === "bn" ? "পরিমাণ" : "Amount"}</TableHead>
+                    <TableHead>{lang === "bn" ? "সেন্ডার → রিসিভার" : "From → To"}</TableHead>
+                    <TableHead>{lang === "bn" ? "অবস্থা" : "Status"}</TableHead>
+                    <TableHead>TrxID</TableHead>
+                    <TableHead className="text-right">{lang === "bn" ? "অ্যাকশন" : "Action"}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {pagedPayments.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={9} className="py-8 text-center text-muted-foreground">
+                        {lang === "bn" ? "কোনো লেনদেন পাওয়া যায়নি।" : "No payments found."}
+                      </TableCell>
+                    </TableRow>
+                  )}
+                  {pagedPayments.map((p) => (
+                    <TableRow key={p.id}>
+                      <TableCell className="font-digits text-xs text-muted-foreground">{fmtTime(p.createdAt, lang)}</TableCell>
+                      <TableCell>
+                        <div className="site-chip">
+                          {p.websiteLogoUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img src={p.websiteLogoUrl} alt={p.websiteName || ""} className="site-avatar" />
+                          ) : (
+                            <div className="site-avatar">{(p.websiteName || "D").slice(0, 1).toUpperCase()}</div>
+                          )}
+                          <div>
+                            <div className="font-semibold">{p.websiteName || <span className="text-muted-foreground">{lang === "bn" ? "সরাসরি" : "Direct"}</span>}</div>
+                            {p.websiteDomain && <div className="text-xs text-muted-foreground">{p.websiteDomain}</div>}
+                          </div>
+                        </div>
+                      </TableCell>
+                      <TableCell className="font-digits text-sm text-muted-foreground">{p.orderId}</TableCell>
+                      <TableCell><ProviderPill method={p.method as Method} /></TableCell>
+                      <TableCell className="font-digits text-sm text-foreground/90">৳{fmtDigits(p.amount, lang)}</TableCell>
+                      <TableCell className="font-digits text-sm text-muted-foreground">{p.senderNumber} → {p.receiverNumber || "—"}</TableCell>
+                      <TableCell>
+                        <Badge variant={statusBadgeVariant(p.status)}>
+                          {p.status === "paid"
+                            ? lang === "bn" ? "পেইড" : "Paid"
+                            : p.status === "pending"
+                              ? lang === "bn" ? "পেন্ডিং" : "Pending"
+                              : lang === "bn" ? "মেয়াদোত্তীর্ণ" : "Expired"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="font-digits text-sm text-muted-foreground">{p.trxId ?? "—"}</TableCell>
+                      <TableCell className="text-right">
+                        <div className="inline-flex items-center gap-2">
+                          <a
+                            href={`/pay/${p.id}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center justify-center p-1 text-blue-500 transition-colors hover:text-blue-400"
+                            title={lang === "bn" ? "চেকআউট খুলুন" : "Open checkout"}
+                          >
+                            <ExternalLink className="h-4 w-4" />
+                          </a>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </SectionScaffold>
+          )}
+
+          {/* ══════════════════ TAB: SMS LOGS ══════════════════ */}
+          {tab === "sms" && (
+            <SectionScaffold
+              eyebrow={lang === "bn" ? "সিস্টেম অডিট" : "SYSTEM AUDIT"}
+              title={lang === "bn" ? "এসএমএস অডিট লগ" : "Incoming SMS Audit Logs"}
+              loading={initialLoading}
+              subtitle={
+                lang === "bn"
+                  ? "অ্যান্ড্রয়েড অ্যাপ থেকে আসা প্রতিটি এসএমএস — অটো-ম্যাচ, পার্সড এবং স্পুফড রিজেকশন।"
+                  : "Every SMS received from the Android companion app — matched, parsed, unparsed, and spoof rejections."
+              }
+              stats={[
+                {
+                  label: lang === "bn" ? "ম্যাচড এসএমএস" : "Matched SMS",
+                  value: smsCounts.MATCHED ?? 0,
+                  sub: lang === "bn" ? "পেমেন্ট ভেরিফাইড" : "Claimed by orders",
+                  icon: <Check className="h-4 w-4" />,
+                  tone: "emerald",
+                },
+                {
+                  label: lang === "bn" ? "পার্সড" : "Parsed",
+                  value: smsCounts.PARSED ?? 0,
+                  sub: lang === "bn" ? "Quick Verify-এর জন্য রেডি" : "Ready for Quick Verify",
+                  icon: <MessageSquareText className="h-4 w-4" />,
+                  tone: "amber",
+                },
+                {
+                  label: lang === "bn" ? "রিজেক্টেড" : "Rejected",
+                  value: smsCounts.REJECTED ?? 0,
+                  sub: lang === "bn" ? "হোয়াইটলিস্টের বাইরের নম্বর" : "Non-whitelisted sender",
+                  icon: <ShieldAlert className="h-4 w-4" />,
+                  tone: "rose",
+                },
+                {
+                  label: lang === "bn" ? "মোট এসএমএস" : "Filtered Logs",
+                  value: smsLogs.length,
+                  sub: lang === "bn" ? "বর্তমান ফিল্টার অনুযায়ী" : "Matching current filter",
+                  icon: <Activity className="h-4 w-4" />,
+                  tone: "cyan",
+                },
+              ]}
+              filters={
+                <>
+                  <Select
+                    value={filters.method || "__all__"}
+                    onValueChange={(v) => {
+                      setFilters({ ...filters, method: v === "__all__" ? "" : v });
+                      setSmsPage(1);
+                    }}
+                  >
+                    <SelectTrigger className="w-[150px]">
+                      <SelectValue placeholder={lang === "bn" ? "সব প্রোভাইডার" : "All providers"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__all__">{lang === "bn" ? "সব প্রোভাইডার" : "All providers"}</SelectItem>
+                      {METHODS.map((m) => (
+                        <SelectItem key={m} value={m}>{providerLabel(m)}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+
+                  <Select
+                    value={filters.smsStatus || "__all__"}
+                    onValueChange={(v) => {
+                      setFilters({ ...filters, smsStatus: v === "__all__" ? "" : v });
+                      setSmsPage(1);
+                    }}
+                  >
+                    <SelectTrigger className="w-[170px]">
+                      <SelectValue placeholder={lang === "bn" ? "সব এসএমএস অবস্থা" : "All SMS statuses"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__all__">{lang === "bn" ? "সব এসএমএস অবস্থা" : "All SMS statuses"}</SelectItem>
+                      <SelectItem value="PARSED">{lang === "bn" ? "পার্সড" : "Parsed"}</SelectItem>
+                      <SelectItem value="MATCHED">{lang === "bn" ? "ম্যাচড" : "Matched"}</SelectItem>
+                      <SelectItem value="UNPARSED">{lang === "bn" ? "আনপার্সড" : "Unparsed"}</SelectItem>
+                      <SelectItem value="REJECTED">{lang === "bn" ? "রিজেক্টেড" : "Rejected"}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </>
+              }
+              pagination={{
+                page: smsPage,
+                pageSize: PAGE_SIZE,
+                total: smsLogs.length,
+                lang,
+                onPageChange: setSmsPage,
+              }}
+            >
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{lang === "bn" ? "সময়" : "Received"}</TableHead>
+                    <TableHead>{lang === "bn" ? "সেন্ডার আইডি" : "Sender ID"}</TableHead>
+                    <TableHead>{lang === "bn" ? "অবস্থা" : "Status"}</TableHead>
+                    <TableHead>{lang === "bn" ? "প্রোভাইডার" : "Provider"}</TableHead>
+                    <TableHead>{lang === "bn" ? "পরিমাণ" : "Amount"}</TableHead>
+                    <TableHead>{lang === "bn" ? "নম্বর" : "From"}</TableHead>
+                    <TableHead>TrxID</TableHead>
+                    <TableHead>{lang === "bn" ? "পেমেন্ট" : "Payment"}</TableHead>
+                    <TableHead>{lang === "bn" ? "কারণ / মেসেজ" : "Reason / Message"}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {pagedSmsLogs.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={9} className="py-8 text-center text-muted-foreground">
+                        {lang === "bn" ? "এখনো কোনো এসএমএস লগ নেই।" : "No SMS logs yet."}
+                      </TableCell>
+                    </TableRow>
+                  )}
+                  {pagedSmsLogs.map((s) => (
+                    <TableRow key={s.id}>
+                      <TableCell className="font-digits text-xs text-muted-foreground">{fmtTime(s.createdAt, lang)}</TableCell>
+                      <TableCell className="font-digits text-sm text-muted-foreground">{s.senderId}</TableCell>
+                      <TableCell>
+                        <Badge variant={statusBadgeVariant(s.status)}>
+                          {s.status === "MATCHED"
+                            ? lang === "bn" ? "ম্যাচড" : "Matched"
+                            : s.status === "PARSED"
+                              ? lang === "bn" ? "পার্সড" : "Parsed"
+                              : s.status === "REJECTED"
+                                ? lang === "bn" ? "রিজেক্টেড" : "Rejected"
+                                : lang === "bn" ? "আনপার্সড" : "Unparsed"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>{s.method ? <ProviderPill method={s.method as Method} /> : "—"}</TableCell>
+                      <TableCell className="font-digits text-sm">{s.amount ? `৳${fmtDigits(s.amount, lang)}` : "—"}</TableCell>
+                      <TableCell className="font-digits text-sm text-muted-foreground">{s.fromNumber ?? "—"}</TableCell>
+                      <TableCell className="font-digits text-sm text-muted-foreground">{s.trxId ?? "—"}</TableCell>
+                      <TableCell className="font-digits text-sm text-muted-foreground" title={s.matchedPaymentId ?? ""}>{short(s.matchedPaymentId)}</TableCell>
+                      <TableCell className="max-w-[360px]">
+                        {s.reason && <div className="text-xs font-medium text-red-500">{s.reason}</div>}
+                        <div className="whitespace-pre-wrap text-xs text-muted-foreground" title={s.rawMessage}>
+                          {s.rawMessage.length > 110 ? `${s.rawMessage.slice(0, 110)}…` : s.rawMessage}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </SectionScaffold>
+          )}
+
+          {/* ══════════════════ TAB: SETTINGS ══════════════════ */}
+          {tab === "settings" && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <div className="mb-1.5 inline-flex items-center gap-2 rounded-full border border-border bg-card/70 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#0a7cff]" />
+                    {lang === "bn" ? "সিস্টেম কনফিগারেশন" : "SYSTEM CONFIGURATION"}
+                  </div>
+                  <h1 className="text-2xl font-bold tracking-tight">
+                    {lang === "bn" ? "সিস্টেম ও পেমেন্ট সেটিংস" : "System & Payment Settings"}
+                  </h1>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {lang === "bn"
+                      ? "পেমেন্টের সময়সীমা, অটো-ম্যাচ উইন্ডো এবং অ্যান্ড্রয়েড এসএমএস অ্যাপ কনফিগারেশন পরিচালনা করুন।"
+                      : "Manage payment expiry, auto-match window, and Android SMS companion settings."}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                <Card>
+                  <CardHeader className="flex-row flex-wrap items-start justify-between gap-2 space-y-0">
+                    <div>
+                      <CardTitle className="text-base">
+                        {lang === "bn" ? "পেমেন্ট সময়সীমা ও অটো-ম্যাচ" : "Payment Timing & Auto-Match"}
+                      </CardTitle>
+                      <CardDescription className="mt-1">
+                        {lang === "bn"
+                          ? "প্রতিটি পেমেন্ট সেশন কতক্ষণ সক্রিয় থাকবে এবং কত সময়ের মধ্যে আসা SMS অটো-ম্যাচ হবে তা নির্ধারণ করুন।"
+                          : "Configure how long checkout sessions stay active and the time window for automatic SMS matching."}
+                      </CardDescription>
+                    </div>
+                    <Badge variant="outline" className="font-digits text-xs">
+                      {settings.source === "database"
+                        ? lang === "bn" ? "ডাটাবেজ" : "Database"
+                        : lang === "bn" ? ".env ডিফল্ট" : ".env defaults"}
+                    </Badge>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="rounded-xl border border-border bg-muted/20 px-4 py-3">
+                        <div className="text-xs text-muted-foreground">
+                          {lang === "bn" ? "পেমেন্টের মেয়াদ" : "Payment Expiry"}
+                        </div>
+                        <div className="font-digits mt-1 text-lg font-semibold">
+                          {fmtDigits(settings.paymentTtlMinutes, lang)} {lang === "bn" ? "মিনিট" : "min"}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-border bg-muted/20 px-4 py-3">
+                        <div className="text-xs text-muted-foreground">
+                          {lang === "bn" ? "অটো-ম্যাচ সময়সীমা" : "Auto-Match Window"}
+                        </div>
+                        <div className="font-digits mt-1 text-lg font-semibold">
+                          {fmtDigits(settings.matchWindowMinutes, lang)} {lang === "bn" ? "মিনিট" : "min"}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <span className="font-digits text-xs text-muted-foreground">
+                        {settings.updatedAt
+                          ? `${lang === "bn" ? "সর্বশেষ আপডেট:" : "Last updated:"} ${fmtTime(settings.updatedAt, lang)}`
+                          : lang === "bn" ? "এখনো সেভ করা হয়নি" : "Using default configuration"}
+                      </span>
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          setSettingsErrors({});
+                          setTimingModalOpen(true);
+                        }}
+                      >
+                        <Pencil className="h-4 w-4" />
+                        {lang === "bn" ? "পরিবর্তন করুন" : "Edit Timing"}
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-base">
+                      {lang === "bn" ? "অ্যান্ড্রয়েড অ্যাপ ও SMS ইনজেশন" : "Android Companion & SMS Ingest"}
+                    </CardTitle>
+                    <CardDescription className="mt-1">
+                      {lang === "bn"
+                        ? "আপনার অ্যান্ড্রয়েড অ্যাপ থেকে ইনকামিং SMS পাঠাতে এই এন্ডপয়েন্ট ও সিকিউরিটি হেডার ব্যবহার করুন।"
+                        : "Use this endpoint and security headers in your Android companion app to forward incoming MFS SMS."}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div className="space-y-1.5">
+                      <Label>{lang === "bn" ? "SMS ইনজেশন এন্ডপয়েন্ট" : "SMS Ingest Endpoint"}</Label>
+                      <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/30 px-3 py-2">
+                        <code className="flex-1 truncate font-mono text-xs">
+                          {typeof window !== "undefined" ? `${window.location.origin}/api/sms/ingest` : "/api/sms/ingest"}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText(
+                              typeof window !== "undefined" ? `${window.location.origin}/api/sms/ingest` : "/api/sms/ingest",
+                              "sms-ingest-url",
+                            )
+                          }
+                          className="p-1 text-muted-foreground transition-colors hover:text-foreground"
+                          title={lang === "bn" ? "কপি করুন" : "Copy"}
+                        >
+                          {copiedId === "sms-ingest-url" ? (
+                            <Check className="h-4 w-4 text-emerald-500" />
+                          ) : (
+                            <Copy className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label>{lang === "bn" ? "প্রয়োজনীয় হেডার (HMAC ভেরিফিকেশন)" : "Required Headers (HMAC Verification)"}</Label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {["x-api-key", "x-signature", "x-timestamp"].map((h) => (
+                          <code key={h} className="rounded-md border border-border bg-muted/40 px-2 py-1 font-mono text-xs">
+                            {h}
+                          </code>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label>{lang === "bn" ? "অনুমোদিত সেন্ডার আইডি (Whitelist)" : "Whitelisted Sender IDs"}</Label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {["bKash", "BKASH", "Nagad", "NAGAD", "16216", "Rocket", "ROCKET"].map((sid) => (
+                          <Badge key={sid} variant="outline" className="font-mono text-xs">
+                            {sid}
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+
+                <Card className="lg:col-span-2">
+                  <CardHeader>
+                    <CardTitle className="text-base">
+                      {lang === "bn" ? "ডিসপ্লে ও ইন্টারফেস পছন্দসমূহ" : "Display & Interface Preferences"}
+                    </CardTitle>
+                    <CardDescription className="mt-1">
+                      {lang === "bn"
+                        ? "অ্যাডমিন প্যানেলের ভাষা, থিম এবং লাইভ ডাটা রিফ্রেশ নিয়ন্ত্রণ করুন।"
+                        : "Customize admin panel language, theme mode, and live data auto-refresh."}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                      <div className="flex items-center justify-between rounded-xl border border-border bg-muted/20 px-4 py-3">
+                        <div>
+                          <div className="text-sm font-medium">{lang === "bn" ? "ভাষা" : "Language"}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {lang === "bn" ? "বাংলা নির্বাচিত" : "English selected"}
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setLang(lang === "bn" ? "en" : "bn")}
+                        >
+                          <Languages className="h-3.5 w-3.5" />
+                          {lang === "bn" ? "English" : "বাংলা"}
+                        </Button>
+                      </div>
+
+                      <div className="flex items-center justify-between rounded-xl border border-border bg-muted/20 px-4 py-3">
+                        <div>
+                          <div className="text-sm font-medium">{lang === "bn" ? "থিম মোড" : "Theme Mode"}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {theme === "system"
+                              ? lang === "bn" ? "সিস্টেম অনুযায়ী" : "System default"
+                              : theme === "dark"
+                                ? lang === "bn" ? "ডার্ক মোড" : "Dark mode"
+                                : lang === "bn" ? "লাইট মোড" : "Light mode"}
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            setTheme((t) => (t === "system" ? "light" : t === "light" ? "dark" : "system"))
+                          }
+                        >
+                          {resolvedTheme === "dark" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+                          {theme === "system"
+                            ? lang === "bn" ? "সিস্টেম" : "System"
+                            : theme === "dark"
+                              ? lang === "bn" ? "ডার্ক" : "Dark"
+                              : lang === "bn" ? "লাইট" : "Light"}
+                        </Button>
+                      </div>
+
+                      <div className="flex items-center justify-between rounded-xl border border-border bg-muted/20 px-4 py-3">
+                        <div>
+                          <div className="text-sm font-medium">{lang === "bn" ? "লাইভ রিফ্রেশ" : "Live Refresh"}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {autoRefresh
+                              ? lang === "bn" ? "রিয়েল-টাইম লাইভ স্ট্রিম চালু" : "Real-time live stream on"
+                              : lang === "bn" ? "বন্ধ আছে" : "Paused"}
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          variant={autoRefresh ? "default" : "outline"}
+                          size="sm"
+                          onClick={() => setLiveModalOpen(true)}
+                        >
+                          {autoRefresh
+                            ? lang === "bn" ? "চালু" : "On"
+                            : lang === "bn" ? "বন্ধ" : "Off"}
+                        </Button>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              </div>
+
+              {/* Modal: Edit Timing Settings */}
+              <AppModal
+                open={timingModalOpen}
+                onOpenChange={setTimingModalOpen}
+                title={lang === "bn" ? "সময়সীমা পরিবর্তন করুন" : "Edit Timing Settings"}
+                description={
+                  lang === "bn" ? (
+                    <>
+                      পেমেন্টের মেয়াদ ও অটো-ম্যাচ সময়সীমা (<span className="font-digits">১</span> থেকে{" "}
+                      <span className="font-digits">১৪৪০</span> মিনিট) নির্ধারণ করুন।
+                    </>
+                  ) : (
+                    "Configure payment expiry and auto-match window (1 to 1440 minutes)."
+                  )
+                }
+                footer={
+                  <>
+                    <Button type="button" variant="outline" onClick={() => setTimingModalOpen(false)}>
+                      {lang === "bn" ? "বাতিল" : "Cancel"}
+                    </Button>
+                    <Button type="submit" form="timing-settings-form" loading={settingsSaving}>
+                      {settingsSaving
+                        ? lang === "bn" ? "সেভ হচ্ছে…" : "Saving…"
+                        : lang === "bn" ? "সেটিংস সেভ করুন" : "Save Settings"}
+                    </Button>
+                  </>
+                }
+              >
+                <form id="timing-settings-form" onSubmit={onSaveSettings} className="space-y-4" noValidate>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label>{lang === "bn" ? "পেমেন্টের মেয়াদ (মিনিট)" : "Payment Expiry (minutes)"}</Label>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={1440}
+                        className={`font-digits ${settingsErrors.paymentTtlMinutes ? "input-invalid" : ""}`}
+                        value={settings.paymentTtlMinutes}
+                        onChange={(e) => {
+                          setSettings({ ...settings, paymentTtlMinutes: e.target.value });
+                          if (settingsErrors.paymentTtlMinutes) setSettingsErrors({ ...settingsErrors, paymentTtlMinutes: "" });
+                        }}
+                      />
+                      {settingsErrors.paymentTtlMinutes && <p className="field-error">{settingsErrors.paymentTtlMinutes}</p>}
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>{lang === "bn" ? "অটো-ম্যাচ সময়সীমা (মিনিট)" : "Auto-Match Window (minutes)"}</Label>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={1440}
+                        className={`font-digits ${settingsErrors.matchWindowMinutes ? "input-invalid" : ""}`}
+                        value={settings.matchWindowMinutes}
+                        onChange={(e) => {
+                          setSettings({ ...settings, matchWindowMinutes: e.target.value });
+                          if (settingsErrors.matchWindowMinutes) setSettingsErrors({ ...settingsErrors, matchWindowMinutes: "" });
+                        }}
+                      />
+                      {settingsErrors.matchWindowMinutes && <p className="field-error">{settingsErrors.matchWindowMinutes}</p>}
+                    </div>
+                  </div>
+                </form>
+              </AppModal>
+
+              {/* Modal: Toggle Live Auto-Refresh */}
+              <AppModal
+                open={liveModalOpen}
+                onOpenChange={setLiveModalOpen}
+                title={lang === "bn" ? "লাইভ অটো-রিফ্রেশ" : "Live Auto-Refresh"}
+                description={
+                  autoRefresh
+                    ? lang === "bn"
+                      ? "বর্তমানে রিয়েল-টাইম স্ট্রিমের মাধ্যমে নতুন লেনদেন ও SMS তাৎক্ষণিকভাবে আপডেট হচ্ছে। আপনি কি এটি বন্ধ করতে চান?"
+                      : "Dashboard data currently updates instantaneously via real-time stream. Do you want to pause it?"
+                    : lang === "bn"
+                      ? "লাইভ অটো-রিফ্রেশ চালু করলে নতুন লেনদেন ও SMS আসার সাথে সাথেই আপডেট হবে।"
+                      : "Enabling live auto-refresh updates transactions and SMS logs instantaneously."
+                }
+                maxWidthClass="max-w-md"
+                footer={
+                  <>
+                    <Button type="button" variant="outline" onClick={() => setLiveModalOpen(false)}>
+                      {lang === "bn" ? "বাতিল" : "Cancel"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant={autoRefresh ? "destructive" : "default"}
+                      onClick={() => {
+                        const next = !autoRefresh;
+                        setAutoRefresh(next);
+                        setLiveModalOpen(false);
+                        toast.success(
+                          next
+                            ? lang === "bn" ? "লাইভ রিফ্রেশ চালু হয়েছে।" : "Live refresh enabled."
+                            : lang === "bn" ? "লাইভ রিফ্রেশ বন্ধ করা হয়েছে।" : "Live refresh paused.",
+                        );
+                      }}
+                    >
+                      {autoRefresh
+                        ? lang === "bn" ? "হ্যাঁ, বন্ধ করুন" : "Yes, Turn Off"
+                        : lang === "bn" ? "হ্যাঁ, চালু করুন" : "Yes, Turn On"}
+                    </Button>
+                  </>
+                }
+              >
+                <p className="text-sm text-muted-foreground">
+                  {autoRefresh
+                    ? lang === "bn" ? "বন্ধ করলে প্রয়োজন অনুযায়ী ম্যানুয়ালি রিফ্রেশ করতে পারবেন।" : "When paused, you can refresh manually whenever needed."
+                    : lang === "bn" ? "নতুন পেমেন্ট ও এসএমএস তাৎক্ষণিক দেখার জন্য এটি চালু রাখা সুবিধাজনক।" : "Keeping this enabled is recommended for real-time payment monitoring."}
+                </p>
+              </AppModal>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Common Delete Confirmation Modal */}
+      <ConfirmModal
+        open={!!deleteTarget}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        title={
+          deleteTarget?.kind === "website"
+            ? lang === "bn" ? "API Key মুছে ফেলবেন?" : "Delete API Key?"
+            : lang === "bn" ? "নম্বরটি মুছে ফেলবেন?" : "Delete Number?"
+        }
+        description={
+          deleteTarget?.kind === "website"
+            ? lang === "bn"
+              ? `"${deleteTarget.item.name}" মুছে ফেললে এটি দিয়ে নতুন পেমেন্ট তৈরি করা যাবে না।`
+              : `Deleting "${deleteTarget.item.name}" will stop new payments using this API key.`
+            : deleteTarget?.kind === "wallet"
+              ? lang === "bn"
+                ? `${LABEL[deleteTarget.item.method as Method]} নম্বর (${deleteTarget.item.number}) স্থায়ীভাবে মুছে ফেলা হবে।`
+                : `This will permanently remove ${LABEL[deleteTarget.item.method as Method]} number ${deleteTarget.item.number}.`
+              : ""
+        }
+        cancelLabel={lang === "bn" ? "বাতিল" : "Cancel"}
+        confirmLabel={lang === "bn" ? "হ্যাঁ, মুছুন" : "Yes, Delete"}
+        loading={deleting}
+        onConfirm={confirmDelete}
+      />
+    </div>
+  );
+}
