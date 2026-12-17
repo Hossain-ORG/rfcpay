@@ -103,7 +103,7 @@ export function TestOrderButton({ lang }: { lang: "en" | "bn" }) {
             </Button>
             {created ? (
               <Button asChild>
-                <a href={`/pay/${created.paymentId}?theme=${created.theme}`}>
+                <a href={`/pay/${created.paymentId}?theme=${created.theme}&lang=${lang}`}>
                   <ExternalLink className="h-4 w-4" />
                   {t("চেকআউট পেজ খুলুন", "Open checkout page")}
                 </a>

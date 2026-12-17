@@ -37,6 +37,8 @@ export const createPaymentSchema = z.object({
   returnUrl: httpUrl.optional(),
   /** Look of the checkout page; only changes the returned checkoutUrl. An unknown value must not stop a payment. */
   theme: z.enum(["light", "dark"]).optional().catch(undefined),
+  /** Language the checkout page opens in; same rules as theme. */
+  lang: z.enum(["bn", "en"]).optional().catch(undefined),
 });
 
 export const testPaymentSchema = createPaymentSchema.pick({ amount: true, method: true, senderNumber: true });

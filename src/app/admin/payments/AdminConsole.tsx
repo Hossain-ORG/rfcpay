@@ -15,6 +15,7 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
+  Eye,
   KeyRound,
   Languages,
   LayoutDashboard,
@@ -39,6 +40,7 @@ import { ProviderLogo, ProviderPill } from "@/components/ProviderLogo";
 import { DashboardDatePicker, type DashPeriod } from "@/components/admin/DashboardDatePicker";
 import { BrandSettingsCard } from "@/components/admin/BrandSettingsCard";
 import { PaymentDetailsModal } from "@/components/admin/PaymentDetailsModal";
+import { SmsDetailsModal } from "@/components/admin/SmsDetailsModal";
 import { TestOrderButton } from "@/components/admin/TestOrderButton";
 import { WalletQrCell } from "@/components/admin/WalletQrCell";
 import { SectionScaffold, StatGlowGrid, type StatCardItem } from "@/components/admin/SectionScaffold";
@@ -157,7 +159,8 @@ Body:
   "senderNumber": "01712345678",
   "customerName": "Novelo",
   "returnUrl": "https://your-site.com/orders/ORD-1001",
-  "theme": "dark"
+  "theme": "dark",
+  "lang": "bn"
 }`;
 
 const ROUTE_FOR: Record<Tab, string> = {
@@ -328,6 +331,7 @@ export default function AdminConsole({
   >(null);
   const [deleting, setDeleting] = useState(false);
   const [detailsId, setDetailsId] = useState<string | null>(null);
+  const [viewSms, setViewSms] = useState<SmsLogDTO | null>(null);
   const [copyingConfig, setCopyingConfig] = useState(false);
 
   // ── pagination per table ──
@@ -919,6 +923,14 @@ export default function AdminConsole({
   const activeNav = navItems.find((n) => n.id === tab);
   const pageTitle = activeNav ? (lang === "bn" ? activeNav.labelBn : activeNav.label) : "Dashboard";
   const providerLabel = (m: Method) => (lang === "bn" ? LABEL_BN[m] : LABEL[m]);
+  const smsStatusLabel = (status: string) =>
+    status === "MATCHED"
+      ? lang === "bn" ? "ম্যাচড" : "Matched"
+      : status === "PARSED"
+        ? lang === "bn" ? "পার্সড" : "Parsed"
+        : status === "REJECTED"
+          ? lang === "bn" ? "রিজেক্টেড" : "Rejected"
+          : lang === "bn" ? "আনপার্সড" : "Unparsed";
 
   const selectTab = (t: Tab) => {
     setTab(t);
@@ -1660,7 +1672,7 @@ export default function AdminConsole({
                             </TableCell>
                             <TableCell className="text-right">
                               <a
-                                href={`/pay/${p.id}?theme=${resolvedTheme}`}
+                                href={`/pay/${p.id}?theme=${resolvedTheme}&lang=${lang}`}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="inline-flex items-center justify-center p-1 text-blue-500 transition-colors hover:text-blue-400"
@@ -1706,13 +1718,7 @@ export default function AdminConsole({
                             <TableCell className="font-digits text-sm text-muted-foreground">{s.senderId}</TableCell>
                             <TableCell>
                               <Badge variant={statusBadgeVariant(s.status)}>
-                                {s.status === "MATCHED"
-                                  ? lang === "bn" ? "ম্যাচড" : "Matched"
-                                  : s.status === "PARSED"
-                                    ? lang === "bn" ? "পার্সড" : "Parsed"
-                                    : s.status === "REJECTED"
-                                      ? lang === "bn" ? "রিজেক্টেড" : "Rejected"
-                                      : lang === "bn" ? "আনপার্সড" : "Unparsed"}
+                                {smsStatusLabel(s.status)}
                               </Badge>
                             </TableCell>
                             <TableCell className="font-digits text-sm">{s.amount ? `৳${fmtDigits(s.amount, lang)}` : "—"}</TableCell>
@@ -2489,7 +2495,7 @@ export default function AdminConsole({
                         </div>
                       </TableCell>
                       <TableCell className="font-digits text-sm text-muted-foreground">{p.orderId}</TableCell>
-                      <TableCell><ProviderPill method={p.method as Method} /></TableCell>
+                      <TableCell className="text-sm font-medium">{providerLabel(p.method as Method)}</TableCell>
                       <TableCell className="font-digits text-sm text-foreground/90">৳{fmtDigits(p.amount, lang)}</TableCell>
                       <TableCell className="font-digits text-sm text-muted-foreground">{p.senderNumber} → {p.receiverNumber || "—"}</TableCell>
                       <TableCell>
@@ -2510,7 +2516,7 @@ export default function AdminConsole({
                               : lang === "bn" ? "অনুমোদন" : "Approve"}
                           </Button>
                           <a
-                            href={`/pay/${p.id}?theme=${resolvedTheme}`}
+                            href={`/pay/${p.id}?theme=${resolvedTheme}&lang=${lang}`}
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex items-center justify-center p-1 text-blue-500 transition-colors hover:text-blue-400"
@@ -2534,6 +2540,16 @@ export default function AdminConsole({
               setDetailsId(null);
               load();
             }}
+          />
+
+          <SmsDetailsModal
+            sms={viewSms}
+            lang={lang}
+            statusLabel={smsStatusLabel}
+            statusVariant={statusBadgeVariant}
+            providerName={viewSms?.method ? providerLabel(viewSms.method as Method) : "—"}
+            formatTime={(iso) => fmtTime(iso, lang)}
+            onClose={() => setViewSms(null)}
           />
 
           {/* ══════════════════ TAB: SMS LOGS ══════════════════ */}
@@ -2636,7 +2652,7 @@ export default function AdminConsole({
                     <TableHead>{lang === "bn" ? "নম্বর" : "From"}</TableHead>
                     <TableHead>TrxID</TableHead>
                     <TableHead>{lang === "bn" ? "পেমেন্ট" : "Payment"}</TableHead>
-                    <TableHead>{lang === "bn" ? "কারণ / মেসেজ" : "Reason / Message"}</TableHead>
+                    <TableHead className="text-right">{lang === "bn" ? "বিস্তারিত" : "Details"}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -2653,25 +2669,25 @@ export default function AdminConsole({
                       <TableCell className="font-digits text-sm text-muted-foreground">{s.senderId}</TableCell>
                       <TableCell>
                         <Badge variant={statusBadgeVariant(s.status)}>
-                          {s.status === "MATCHED"
-                            ? lang === "bn" ? "ম্যাচড" : "Matched"
-                            : s.status === "PARSED"
-                              ? lang === "bn" ? "পার্সড" : "Parsed"
-                              : s.status === "REJECTED"
-                                ? lang === "bn" ? "রিজেক্টেড" : "Rejected"
-                                : lang === "bn" ? "আনপার্সড" : "Unparsed"}
+                          {smsStatusLabel(s.status)}
                         </Badge>
                       </TableCell>
-                      <TableCell>{s.method ? <ProviderPill method={s.method as Method} /> : "—"}</TableCell>
+                      <TableCell className="text-sm font-medium">{s.method ? providerLabel(s.method as Method) : "—"}</TableCell>
                       <TableCell className="font-digits text-sm">{s.amount ? `৳${fmtDigits(s.amount, lang)}` : "—"}</TableCell>
                       <TableCell className="font-digits text-sm text-muted-foreground">{s.fromNumber ?? "—"}</TableCell>
                       <TableCell className="font-digits text-sm text-muted-foreground">{s.trxId ?? "—"}</TableCell>
                       <TableCell className="font-digits text-sm text-muted-foreground" title={s.matchedPaymentId ?? ""}>{short(s.matchedPaymentId)}</TableCell>
-                      <TableCell className="max-w-[360px]">
-                        {s.reason && <div className="text-xs font-medium text-red-500">{s.reason}</div>}
-                        <div className="whitespace-pre-wrap text-xs text-muted-foreground" title={s.rawMessage}>
-                          {s.rawMessage.length > 110 ? `${s.rawMessage.slice(0, 110)}…` : s.rawMessage}
-                        </div>
+                      <TableCell className="text-right">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="icon"
+                          onClick={() => setViewSms(s)}
+                          title={lang === "bn" ? "বিস্তারিত দেখুন" : "View details"}
+                          aria-label={lang === "bn" ? "বিস্তারিত দেখুন" : "View details"}
+                        >
+                          <Eye className="h-4 w-4" />
+                        </Button>
                       </TableCell>
                     </TableRow>
                   ))}

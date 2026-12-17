@@ -73,6 +73,10 @@ export async function POST(req: Request) {
       });
     }
 
+    const look = new URLSearchParams();
+    if (input.theme) look.set("theme", input.theme);
+    if (input.lang) look.set("lang", input.lang);
+
     return NextResponse.json(
       {
         paymentId: payment.id,
@@ -82,7 +86,7 @@ export async function POST(req: Request) {
         method: payment.method,
         senderNumber: payment.senderNumber,
         status: "pending",
-        checkoutUrl: `${appBaseUrl(req.url)}/pay/${payment.id}${input.theme ? `?theme=${input.theme}` : ""}`,
+        checkoutUrl: `${appBaseUrl(req.url)}/pay/${payment.id}${look.size ? `?${look}` : ""}`,
         receiverNumber: receiver,
         qrImage: await qrImageFor(input.method, receiver),
         expiresAt: payment.expiresAt.toISOString(),

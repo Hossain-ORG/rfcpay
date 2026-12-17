@@ -56,6 +56,8 @@ interface Props {
   brand: CheckoutBrand;
   /** The shop asked for its dark look with ?theme=dark. */
   dark: boolean;
+  /** From ?lang=en; the customer can still switch on the page. */
+  initialLang: Lang;
 }
 
 /** The status here is only a hint for the shop's page; the shop must trust its webhook or the status API. */
@@ -123,8 +125,8 @@ function SiteLogo({ brand, size }: { brand: CheckoutBrand; size: number }) {
   );
 }
 
-export default function CheckoutClient({ initial, channels, brand, dark }: Props) {
-  const [lang, setLang] = useState<Lang>("bn");
+export default function CheckoutClient({ initial, channels, brand, dark, initialLang }: Props) {
+  const [lang, setLang] = useState<Lang>(initialLang);
   const [step, setStep] = useState<Step>("method");
   const [selectedMethod, setSelectedMethod] = useState<MfsMethod>(() =>
     channels[initial.method].receiver ? initial.method : (METHODS.find((m) => channels[m].receiver) ?? initial.method),

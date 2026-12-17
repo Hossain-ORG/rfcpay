@@ -15,10 +15,10 @@ export default async function PayPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ theme?: string | string[] }>;
+  searchParams: Promise<{ theme?: string | string[]; lang?: string | string[] }>;
 }) {
   const { id } = await params;
-  const dark = (await searchParams).theme === "dark";
+  const { theme, lang } = await searchParams;
   if (!id || id.length > 64) notFound();
 
   await expireIfDue(id);
@@ -38,5 +38,13 @@ export default async function PayPage({
     ),
   ) as PayChannels;
 
-  return <CheckoutClient initial={serializePayment(payment)} channels={channels} brand={await checkoutBrand(payment.website)} dark={dark} />;
+  return (
+    <CheckoutClient
+      initial={serializePayment(payment)}
+      channels={channels}
+      brand={await checkoutBrand(payment.website)}
+      dark={theme === "dark"}
+      initialLang={lang === "en" ? "en" : "bn"}
+    />
+  );
 }

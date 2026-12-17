@@ -131,7 +131,7 @@ export function PaymentDetailsModal({
           {unpaid && (
             <Button type="submit" form="approve-payment-form" loading={busy}>
               {!busy && <Check className="h-4 w-4" />}
-              {t("টাকা পেয়েছি, অনুমোদন করুন", "Money received, approve")}
+              {t("টাকা পেয়েছি", "Money received")}
             </Button>
           )}
           {p?.status === "paid" && details?.hasWebhook && (
@@ -145,13 +145,6 @@ export function PaymentDetailsModal({
     >
       {details && unpaid && (
         <form id="approve-payment-form" onSubmit={approve} className="space-y-4" noValidate>
-          <p className="text-sm text-muted-foreground">
-            {t(
-              "নিজের bKash/Nagad/Rocket অ্যাপে টাকা এসেছে দেখে তবেই অনুমোদন করুন। অনুমোদন করলে অর্ডারটি Paid হবে এবং আপনার ওয়েবসাইটে খবর যাবে।",
-              "Check in your own bKash/Nagad/Rocket app that the money arrived first. Approving marks the order Paid and notifies your website.",
-            )}
-          </p>
-
           {details.suggestions.length > 0 && (
             <div className="space-y-2">
               <Label>{t("অর্ডার ছাড়া পাওয়া SMS (বেছে নিন)", "Received SMS without an order (pick one)")}</Label>
@@ -184,6 +177,7 @@ export function PaymentDetailsModal({
               value={trxId}
               maxLength={20}
               autoComplete="off"
+              placeholder={t("যেমন: 8N7A6B5C4D", "e.g. 8N7A6B5C4D")}
               className={`mono ${trxError ? "input-invalid" : ""}`}
               onChange={(e) => {
                 setTrxId(e.target.value.toUpperCase());
@@ -202,8 +196,14 @@ export function PaymentDetailsModal({
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="approve-note">{t("নোট (ঐচ্ছিক)", "Note (optional)")}</Label>
-            <Input id="approve-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} />
+            <Label htmlFor="approve-note">{t("নোট", "Note")}</Label>
+            <Input
+              id="approve-note"
+              value={note}
+              maxLength={200}
+              placeholder={t("যেমন: অ্যাপে টাকা দেখে মিলিয়েছি", "e.g. Checked the money in the app")}
+              onChange={(e) => setNote(e.target.value)}
+            />
           </div>
         </form>
       )}
