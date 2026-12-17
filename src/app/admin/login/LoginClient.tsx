@@ -1,33 +1,58 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff, Lock } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { extractFieldErrors, loginSchema } from "@/lib/payments/validation";
 
-export default function LoginClient() {
+export default function LoginClient({ initialLang = "en" }: { initialLang?: "en" | "bn" }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const nextParam = searchParams.get("next");
   const safeNext = nextParam && nextParam.startsWith("/admin") ? nextParam : "/admin/dashboard";
 
-  const [username, setUsername] = useState("admin");
+  const [lang] = useState<"en" | "bn">(initialLang);
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const syncTheme = () => {
+      const saved = localStorage.getItem("mfs_admin_theme") || "system";
+      const isDark =
+        saved === "dark" || (saved === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.classList.toggle("dark", isDark);
+    };
+    syncTheme();
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    mq.addEventListener("change", syncTheme);
+    return () => mq.removeEventListener("change", syncTheme);
+  }, []);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
 
     const parsed = loginSchema.safeParse({ username, password });
     if (!parsed.success) {
-      setFieldErrors(extractFieldErrors(parsed.error));
+      const rawErrs = extractFieldErrors(parsed.error);
+      if (lang === "bn") {
+        const bnErrs: Record<string, string> = {};
+        for (const [k, v] of Object.entries(rawErrs)) {
+          if (k === "username") bnErrs[k] = "ইউজারনেম অবশ্যই দিতে হবে";
+          else if (k === "password") bnErrs[k] = "পাসওয়ার্ড অবশ্যই দিতে হবে";
+          else bnErrs[k] = v;
+        }
+        setFieldErrors(bnErrs);
+      } else {
+        setFieldErrors(rawErrs);
+      }
       return;
     }
     setFieldErrors({});
@@ -42,66 +67,71 @@ export default function LoginClient() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (data.fieldErrors) setFieldErrors(data.fieldErrors);
-        toast.error(data.error || "Login failed. Please check your credentials.");
+        toast.error(
+          data.error ||
+            (lang === "bn"
+              ? "লগইন ব্যর্থ হয়েছে। ইউজারনেম ও পাসওয়ার্ড যাচাই করুন।"
+              : "Login failed. Please check your credentials."),
+        );
         setLoading(false);
         return;
       }
-      toast.success("Signed in successfully.");
+      toast.success(lang === "bn" ? "সফলভাবে সাইন ইন হয়েছে।" : "Signed in successfully.");
       router.push(safeNext);
       router.refresh();
     } catch {
-      toast.error("Network error. Please try again.");
+      toast.error(lang === "bn" ? "নেটওয়ার্ক ত্রুটি। আবার চেষ্টা করুন।" : "Network error. Please try again.");
       setLoading(false);
     }
   }
 
   return (
-    <Card className="w-full max-w-[420px] shadow-lg">
-      <CardHeader className="space-y-3">
-        <div className="flex items-center gap-3">
-          <div className="flex h-12 items-center overflow-hidden">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/logo.png" alt="RFC Pay" className="h-16 w-auto max-w-none object-contain" />
-          </div>
-          <div>
-            <CardTitle className="text-xl">Admin Sign In</CardTitle>
-            <CardDescription>Payment Automation Console</CardDescription>
-          </div>
+    <Card className="w-full max-w-[400px] border-border/80 shadow-xl">
+      <CardHeader className="items-center pb-2 pt-7">
+        <div className="flex h-14 items-center justify-center overflow-hidden">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/logo.png" alt="RFC Pay" className="h-24 w-auto max-w-none object-contain" />
         </div>
       </CardHeader>
 
-      <CardContent>
+      <CardContent className="pt-4">
         <form onSubmit={onSubmit} className="space-y-4" noValidate>
           <div className="space-y-1.5">
-            <Label htmlFor="login-username">Username</Label>
+            <Label htmlFor="login-username">{lang === "bn" ? "ইউজারনেম" : "Username"}</Label>
             <Input
               id="login-username"
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              onChange={(e) => {
+                setUsername(e.target.value);
+                if (fieldErrors.username) setFieldErrors({ ...fieldErrors, username: "" });
+              }}
               autoComplete="username"
               className={fieldErrors.username ? "input-invalid" : ""}
-              placeholder="admin"
+              placeholder={lang === "bn" ? "আপনার ইউজারনেম দিন" : "Enter your username"}
             />
             {fieldErrors.username && <p className="field-error">{fieldErrors.username}</p>}
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="login-password">Password</Label>
+            <Label htmlFor="login-password">{lang === "bn" ? "পাসওয়ার্ড" : "Password"}</Label>
             <div className="relative">
               <Input
                 id="login-password"
                 type={showPassword ? "text" : "password"}
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (fieldErrors.password) setFieldErrors({ ...fieldErrors, password: "" });
+                }}
                 autoComplete="current-password"
                 className={`pr-10 ${fieldErrors.password ? "input-invalid" : ""}`}
-                placeholder="Enter ADMIN_PASSWORD"
+                placeholder={lang === "bn" ? "আপনার পাসওয়ার্ড দিন" : "Enter your password"}
               />
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="absolute right-0.5 top-0.5 h-8 w-8 text-muted-foreground"
+                className="absolute right-0.5 top-0.5 h-9 w-9 text-muted-foreground"
                 onClick={() => setShowPassword((v) => !v)}
                 aria-label={showPassword ? "Hide password" : "Show password"}
               >
@@ -113,13 +143,11 @@ export default function LoginClient() {
 
           <Button type="submit" loading={loading} className="w-full">
             {!loading && <Lock className="h-4 w-4" />}
-            {loading ? "Signing in…" : "Sign in"}
+            {loading
+              ? lang === "bn" ? "সাইন ইন হচ্ছে…" : "Signing in…"
+              : lang === "bn" ? "সাইন ইন করুন" : "Sign in"}
           </Button>
         </form>
-
-        <p className="mt-4 text-center text-xs text-muted-foreground">
-          Protected by HMAC-signed HTTP-only session cookies.
-        </p>
       </CardContent>
     </Card>
   );

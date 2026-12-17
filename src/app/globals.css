@@ -127,6 +127,10 @@ code, .mono {
   align-items: center;
   justify-content: center;
   padding: 24px 16px;
+  background:
+    radial-gradient(800px 400px at 50% 0%, rgba(10, 124, 255, 0.12), transparent 65%),
+    hsl(var(--background));
+  color: hsl(var(--foreground));
 }
 .auth-card { width: 100%; max-width: 420px; }
 

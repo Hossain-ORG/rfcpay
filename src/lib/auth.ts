@@ -3,6 +3,7 @@
  * Cookie: `mfs_admin_session` = `<expiresAtMs>.<hexSignature>`
  */
 
+export const ADMIN_USERNAME = "rfcpayadmin";
 export const SESSION_COOKIE = "mfs_admin_session";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -66,7 +67,7 @@ export function verifyBasicAuthHeader(header: string | null, expectedPassword: s
     if (idx <= 0) return false;
     const user = decoded.slice(0, idx);
     const pass = decoded.slice(idx + 1);
-    return user === "admin" && constantTimeEqual(pass, expectedPassword);
+    return user === ADMIN_USERNAME && constantTimeEqual(pass, expectedPassword);
   } catch {
     return false;
   }

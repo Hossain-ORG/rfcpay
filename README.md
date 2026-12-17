@@ -19,7 +19,7 @@ cp .env.example .env          # then edit secrets + your numbers
 docker compose up -d          # Postgres on localhost:5433 (or use your own DATABASE_URL)
 npm install
 npx prisma migrate deploy
-npm run dev                   # http://localhost:3000/admin/payments  (user: admin / ADMIN_PASSWORD)
+npm run dev                   # http://localhost:3000/admin/payments  (user: rfcpayadmin / ADMIN_PASSWORD)
 npm test                      # parser unit tests
 ```
 
@@ -78,7 +78,7 @@ should only retry on network errors / 5xx (the same signed request may be re-sen
 - **Atomic claims:** inside `prisma.$transaction`, conditional `updateMany` on
   the payment (only if still claimable) then `smsLog WHERE isUsed=false`; if either loses a race the
   transaction rolls back — one SMS can never pay two orders and one order can never consume two SMS.
-- Admin pages/APIs use a signed session cookie, or HTTP Basic auth for scripts (`admin` / `ADMIN_PASSWORD`).
+- Admin pages/APIs use a signed session cookie, or HTTP Basic auth for scripts (`rfcpayadmin` / `ADMIN_PASSWORD`).
   10 wrong passwords block that IP for 15 minutes.
 - Optional `webhookUrl` receives `payment.paid` (signed with `WEBHOOK_SECRET`, same header scheme).
   Tried up to 7 times over ~7 hours (stored in the database; history and "Send again" are in Admin → Payments), so handle the same `paymentId` twice safely, and **always compare `amount`

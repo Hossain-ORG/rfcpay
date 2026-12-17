@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { SESSION_COOKIE, constantTimeEqual, createSessionToken } from "@/lib/auth";
+import { ADMIN_USERNAME, SESSION_COOKIE, constantTimeEqual, createSessionToken } from "@/lib/auth";
 import { jsonError, readJson } from "@/lib/http";
 import { LoginGuard } from "@/lib/rate-limit";
 import { loginSchema } from "@/lib/payments/validation";
@@ -21,12 +21,12 @@ export async function POST(req: Request) {
       if (process.env.NODE_ENV === "production") {
         return NextResponse.json({ error: "Admin login is disabled (ADMIN_PASSWORD not set)." }, { status: 503 });
       }
-      // In development with no ADMIN_PASSWORD configured, allow "admin" to sign in cleanly.
-      if (username !== "admin") {
+      // In development with no ADMIN_PASSWORD configured, allow the admin user to sign in cleanly.
+      if (username !== ADMIN_USERNAME) {
         return NextResponse.json({ error: "Invalid username or password." }, { status: 401 });
       }
     } else {
-      const okUser = constantTimeEqual(username, "admin");
+      const okUser = constantTimeEqual(username, ADMIN_USERNAME);
       const okPass = constantTimeEqual(password, expectedPassword);
       if (!okUser || !okPass) {
         guard.fail(req.headers);
