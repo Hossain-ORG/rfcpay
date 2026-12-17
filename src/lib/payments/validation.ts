@@ -19,24 +19,35 @@ const amount = z.coerce
   .max(1_000_000, "amount is too large")
   .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, "amount can have at most 2 decimal places");
 
+const httpUrl = z
+  .string()
+  .trim()
+  .url("Must be a valid http(s) URL")
+  .max(500)
+  .refine((u) => /^https?:\/\//i.test(u), "Must be an http(s) URL");
+
 export const createPaymentSchema = z.object({
-  websiteId: z.string().trim().min(1).max(64).optional(),
   orderId: z.string().trim().min(1, "Order ID is required").max(100),
   amount,
   method: z.enum(MFS_METHODS),
   senderNumber: bdNumber,
   customerName: z.string().trim().max(100).optional(),
-  webhookUrl: z.string().trim().url("Must be a valid http(s) URL").max(500).refine((u) => /^https?:\/\//i.test(u), "webhookUrl must be http(s)").optional(),
+  webhookUrl: httpUrl.optional(),
+  returnUrl: httpUrl.optional(),
 });
+
+const trxId = z
+  .string()
+  .trim()
+  .min(6, "TrxID looks too short")
+  .max(20, "TrxID looks too long")
+  .regex(/^[A-Za-z0-9]+$/, "TrxID must be letters and digits only");
+
+export const approvePaymentSchema = z.object({ trxId, note: z.string().trim().max(200).optional() });
 
 export const verifyPaymentSchema = z.object({
   paymentId: z.string().trim().min(1).max(64),
-  trxId: z
-    .string()
-    .trim()
-    .min(6, "TrxID looks too short")
-    .max(20, "TrxID looks too long")
-    .regex(/^[A-Za-z0-9]+$/, "TrxID must be letters and digits only"),
+  trxId,
   senderNumber: bdNumber.optional(),
 });
 
@@ -80,7 +91,7 @@ function receiverField(method: MfsMethod, label: string) {
       if (normalized === null) {
         const hint =
           method === "rocket"
-            ? "11-digit mobile or 12-digit Rocket A/C number (with or without +88)"
+            ? "12-digit Rocket A/C number (with or without +88)"
             : "11-digit Bangladeshi mobile number (with or without +88)";
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: `${label} must be a valid ${hint}.` });
         return z.NEVER;

@@ -4,11 +4,11 @@ Personal payment automation for **Send Money** payments to your personal MFS num
 Next.js 15 (App Router, TypeScript) + PostgreSQL + Prisma + zod.
 
 ```
-Customer ──► /api/payments/create ──► /pay/[id] (QR, number, countdown, polling)
+Customer ──► /api/payments/create ──► /pay/[id] (QR, number, countdown, live SSE stream)
                                          │  sends money in bKash/Nagad/Rocket app
 Your phone receives SMS ──► Android app ──► POST /api/sms/ingest (API key + HMAC + timestamp)
                                          │  whitelist sender → parse → store SmsLog → auto-match
-Customer page polls /api/payments/[id]/status every 4s ──► "Paid ✅"
+Server pushes over /api/payments/[id]/events (SSE) ─────► "Paid ✅"  (no polling)
              or submits TrxID ──► /api/payments/verify (instant match)
 ```
 
@@ -18,20 +18,27 @@ Customer page polls /api/payments/[id]/status every 4s ──► "Paid ✅"
 cp .env.example .env          # then edit secrets + your numbers
 docker compose up -d          # Postgres on localhost:5433 (or use your own DATABASE_URL)
 npm install
-npx prisma migrate dev --name init
+npx prisma migrate deploy
 npm run dev                   # http://localhost:3000/admin/payments  (user: admin / ADMIN_PASSWORD)
 npm test                      # parser unit tests
 ```
 
-Put your static QR images at `public/qr/bkash.png`, `public/qr/nagad.png`, `public/qr/rocket.png` (a placeholder is shown until they exist).
+Upload QR images in **Admin → Wallets**. Then create an API key in **Admin → API Keys & Brands**.
+
+Run it as **one long-lived Node process** (VPS + `npm run build && npm start`). Live updates and rate limits
+live in process memory, so serverless hosts (Vercel) or several instances would miss events. Behind nginx,
+pass `X-Forwarded-For` and keep `proxy_buffering off` for the `/events` routes.
 
 ## API
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/payments/create` | `{ orderId, amount, method, senderNumber, customerName?, webhookUrl? }` → `{ paymentId, checkoutUrl, receiverNumber, qrImage, expiresAt, ... }` |
+| `POST /api/payments/create` | **Requires `x-api-key: <website key>`; call it from your backend only.** `{ orderId, amount, method, senderNumber, customerName?, webhookUrl?, returnUrl? }` → `{ paymentId, checkoutUrl, receiverNumber, qrImage, expiresAt, ... }`. Calling it again for the same open `orderId` + `amount` returns the same session (200 instead of 201). |
 | `GET /api/payments/[id]/status` | Expires stale sessions; returns `{ status: pending\|paid\|expired, trxId, paidAt, amount }` |
-| `POST /api/payments/verify` | `{ paymentId, trxId, senderNumber? }` quick verify. Error `code`s: `TRX_NOT_FOUND` (retryable), `TRX_ALREADY_USED`, `AMOUNT_MISMATCH`, `METHOD_MISMATCH`, `SENDER_MISMATCH`, `PAYMENT_EXPIRED`, `ALREADY_PAID` |
+| `GET /api/payments/[id]/events` | SSE stream: `status` event on connect and on every change |
+| `POST /api/payments/verify` | `{ paymentId, trxId, senderNumber? }` quick verify. Error `code`s: `TRX_NOT_FOUND` (retryable), `TRX_ALREADY_USED`, `AMOUNT_MISMATCH`, `METHOD_MISMATCH`, `SENDER_MISMATCH`, `PAYMENT_EXPIRED`, `ALREADY_PAID`, `TRX_TOO_OLD` (SMS over 24h older than the order), `RATE_LIMITED` (15/min) |
+| `GET /api/admin/payments/[id]` · `POST …/approve` · `POST …/webhook` | Admin: details, manual approval `{ trxId, note? }`, resend webhook |
+| `PUT/DELETE /api/admin/wallets/[id]/qr` | Admin: upload (raw PNG/JPG/WebP, max 1 MB) or remove a QR image |
 | `POST /api/sms/ingest` | Android app → server. Signed. Body `{ rawMessage, senderId, receivedAt, deviceId }` |
 | `GET /api/admin/overview` · `GET/PUT /api/admin/settings` · `POST /api/admin/simulate-sms` | Admin console data, runtime MFS number & TTL settings, and signed SMS simulator (basic-auth protected) |
 
@@ -55,7 +62,7 @@ val sig = mac.doFinal("$ts.$body".toByteArray()).joinToString("") { "%02x".forma
 ```
 
 Any processed SMS (matched, parsed, duplicate, unparsed, rejected) returns `200 { ok: true, status }` so the app
-should only retry on network errors / 5xx. CLI equivalent: `npm run sms:send -- --sender bKash --msg "..."`.
+should only retry on network errors / 5xx (the same signed request may be re-sent). CLI equivalent: `npm run sms:send -- --sender bKash --msg "..."`.
 
 ## Security / matching rules
 
@@ -65,16 +72,49 @@ should only retry on network errors / 5xx. CLI equivalent: `npm run sms:send -- 
 - Only the sender's *own* provider's **incoming** templates are parsed (bKash text from `NAGAD` → `UNPARSED`;
   outgoing "Send Money … to", OTPs, promos → `UNPARSED`).
 - `SmsLog.trxId` and `Payment.trxId` are `UNIQUE` → duplicate SMS are idempotent (`status: "duplicate"`).
-- **Auto-match:** pending + not expired + same `method` + exact `amount` + same `senderNumber`, created within
-  `MATCH_WINDOW_MINUTES` and not after the SMS (5 min clock slack). Oldest matching payment wins.
+- **Auto-match:** same `method` + exact `amount` + same `senderNumber`, session created before the SMS (5 min clock
+  slack). Open sessions first, oldest first. A session that has already expired is still paid when the phone received
+  the SMS (`receivedAt`) before the deadline and within `MATCH_WINDOW_MINUTES`, e.g. the phone was offline.
 - **Atomic claims:** inside `prisma.$transaction`, conditional `updateMany` on
-  `payment WHERE status=PENDING AND expiresAt>now` then `smsLog WHERE isUsed=false`; if either loses a race the
+  the payment (only if still claimable) then `smsLog WHERE isUsed=false`; if either loses a race the
   transaction rolls back — one SMS can never pay two orders and one order can never consume two SMS.
-- Admin pages/APIs use HTTP Basic auth (`admin` / `ADMIN_PASSWORD`).
+- Admin pages/APIs use a signed session cookie, or HTTP Basic auth for scripts (`admin` / `ADMIN_PASSWORD`).
+  10 wrong passwords block that IP for 15 minutes.
 - Optional `webhookUrl` receives `payment.paid` (signed with `WEBHOOK_SECRET`, same header scheme).
+  Tried up to 7 times over ~7 hours (stored in the database; history and "Send again" are in Admin → Payments), so handle the same `paymentId` twice safely, and **always compare `amount`
+  with your order total**.
 
 > Caveat: SMS sender IDs can in rare cases be spoofed at the carrier level. For high-value orders, glance at your
 > MFS app/statement before shipping. Use different amounts per order if one customer may have several concurrent orders.
+
+## Returning the customer to your site
+
+With `returnUrl`, the checkout page sends the customer back 5 seconds after payment (and from the cancel / expired
+links) with `?paymentId=…&orderId=…&status=paid|expired|cancelled` added. **Anyone can type that URL**, so never mark an
+order paid because of it: use the webhook, or call `GET /api/payments/[id]/status` from your backend.
+
+## Android app (`android/`)
+
+"RFC Pay SMS" forwards bKash / Nagad / Rocket transaction SMS to this server. Only the exact sender names pass, and only
+messages with a TrxID, so personal SMS and OTPs stay on the phone. Messages are queued on the phone while offline, sent
+later with their real receive time, and the app starts again by itself after a reboot.
+
+1. Install the APK on the phone that holds the SIM. Android 13+ may grey out the SMS permission for an app that does not
+   come from a store: open **App info → ⋮ → Allow restricted settings** first.
+2. Open the app, allow SMS, and allow it to ignore battery limits. On Xiaomi, Oppo, Vivo, Realme etc. also turn on **Autostart**.
+   "Force stop" in Android settings stops the app until you open it again.
+3. **Admin → Settings → copy setup code**, then press **paste** in the app. The code holds your SMS secret: do not share it.
+   Open the admin panel by the address the phone can reach (your domain, not `localhost`), because the code contains it.
+
+Build (JDK 17+, Android SDK; or open the folder in Android Studio):
+
+```bash
+cd android
+./gradlew testDebugUnitTest assembleDebug   # app/build/outputs/apk/debug/app-debug.apk
+```
+
+The debug build allows `http://` for tests on your own network. For real use, make a signed release with Android Studio
+(**Build → Generate Signed App Bundle or APK**). It accepts only `https://`. Keep the keystore: updates need the same one.
 
 ## Layout
 

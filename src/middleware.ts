@@ -1,5 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE, verifyBasicAuthHeader, verifySessionToken } from "@/lib/auth";
+import { LoginGuard } from "@/lib/rate-limit";
+
+const basicAuthGuard = new LoginGuard();
 
 /**
  * Protects `/admin/*` and `/api/admin/*` using signed HTTP-only session cookies
@@ -32,9 +35,15 @@ export async function middleware(req: NextRequest) {
     return new NextResponse("Admin disabled: set ADMIN_PASSWORD.", { status: 503 });
   }
 
-  const hasBasic = verifyBasicAuthHeader(req.headers.get("authorization"), password);
-  if (hasSession || hasBasic) {
-    return NextResponse.next();
+  if (hasSession) return NextResponse.next();
+
+  const authorization = req.headers.get("authorization");
+  if (authorization) {
+    if (basicAuthGuard.isBlocked(req.headers)) {
+      return NextResponse.json({ error: "Too many failed attempts. Try again in 15 minutes." }, { status: 429 });
+    }
+    if (verifyBasicAuthHeader(authorization, password)) return NextResponse.next();
+    basicAuthGuard.fail(req.headers);
   }
 
   if (pathname.startsWith("/api/")) {

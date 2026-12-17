@@ -1,5 +1,6 @@
 "use client";
 
+import { bdDate } from "@/lib/payments/dashboard";
 import { useEffect, useRef, useState } from "react";
 import { Calendar, ChevronLeft, ChevronRight } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -130,7 +131,7 @@ export function DashboardDatePicker({
   // Build calendar cells for Day view
   const firstDow = new Date(viewYear, viewMonth, 1).getDay();
   const daysInViewMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = bdDate();
 
   const stepViewMonth = (delta: number) => {
     let nextM = viewMonth + delta;

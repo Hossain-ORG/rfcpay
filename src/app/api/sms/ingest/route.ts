@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { jsonError } from "@/lib/http";
 import { ingestSms } from "@/lib/payments/ingest";
-import { consumeNonce, verifyIngestSignature } from "@/lib/payments/security";
+import { consumeNonce, releaseNonce, verifyIngestSignature } from "@/lib/payments/security";
 import { ingestSmsSchema, zodErrorResponse } from "@/lib/payments/validation";
 
 export const runtime = "nodejs";
@@ -34,10 +34,20 @@ export async function POST(req: Request) {
     } catch {
       return NextResponse.json({ error: "Body must be valid JSON." }, { status: 400 });
     }
+    // "Test connection" in the Android app: everything above passed, nothing to store.
+    if (body && typeof body === "object" && (body as { ping?: unknown }).ping === true) {
+      return NextResponse.json({ ok: true, status: "pong" });
+    }
     const parsed = ingestSmsSchema.safeParse(body);
     if (!parsed.success) return NextResponse.json(zodErrorResponse(parsed.error), { status: 400 });
 
-    const result = await ingestSms(parsed.data);
+    let result;
+    try {
+      result = await ingestSms(parsed.data);
+    } catch (e) {
+      await releaseNonce(auth.signature);
+      throw e;
+    }
     // 200 for every *processed* SMS (incl. rejected/unparsed/duplicate) so the app doesn't retry forever.
     return NextResponse.json({ ok: true, ...result });
   } catch (e) {

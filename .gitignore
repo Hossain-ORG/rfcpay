@@ -5,3 +5,11 @@ out
 .env.local
 *.tsbuildinfo
 next-env.d.ts
+
+android/.gradle
+android/.kotlin
+android/**/build
+android/local.properties
+android/.idea
+*.jks
+*.keystore

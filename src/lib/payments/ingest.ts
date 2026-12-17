@@ -55,7 +55,14 @@ export async function ingestSms(input: IngestSmsInput): Promise<IngestResult> {
 
   const existing = await prisma.smsLog.findUnique({ where: { trxId: parsed.trxId } });
   if (existing) {
-    return { status: "duplicate", smsLogId: existing.id, trxId: parsed.trxId, matchedPaymentId: existing.matchedPaymentId };
+    // A retry after a crash between "store" and "match" lands here, so finish the match now.
+    const late = existing.isUsed ? null : await autoMatchSms(existing.id);
+    return {
+      status: "duplicate",
+      smsLogId: existing.id,
+      trxId: parsed.trxId,
+      matchedPaymentId: late?.id ?? existing.matchedPaymentId,
+    };
   }
 
   let logId: string;

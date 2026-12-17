@@ -3,13 +3,13 @@ import { prisma } from "@/lib/db";
 import { emitPaymentUpdate } from "@/lib/realtime/bus";
 import { METHOD_LABEL, normalizeTrxId } from "./parser";
 import { getPaymentSettings } from "./settings";
-import { firePaidWebhook } from "./webhook";
+import { pumpWebhooks, queuePaidWebhook } from "./webhook";
 
 /**
  * Matching engine. Every claim of an SmsLog by a Payment happens inside a single
  * DB transaction using *conditional* updates:
  *
- *   UPDATE payment SET status='PAID'  WHERE id=? AND status='PENDING' AND expiresAt > now
+ *   UPDATE payment SET status='PAID'  WHERE id=? AND <still claimable>
  *   UPDATE sms_log SET isUsed=true    WHERE id=? AND isUsed=false
  *
  * Postgres row locks make concurrent transactions wait and then re-evaluate the
@@ -36,21 +36,52 @@ type Tx = Prisma.TransactionClient;
 
 const TX_OPTIONS = { maxWait: 5000, timeout: 10000 } as const;
 
-/** Attempts to claim (payment, sms). Returns the paid payment, or null if the payment was no longer claimable. */
-async function claim(tx: Tx, paymentId: string, smsLogId: string, trxId: string, now: Date): Promise<Payment | null> {
+/**
+ * Marks the payment PAID, uses up the SMS (if any) and queues the merchant webhook. Returns the paid payment, or null if the payment was no longer claimable.
+ */
+async function claim(
+  tx: Tx,
+  paymentId: string,
+  smsLogId: string | null,
+  trxId: string,
+  now: Date,
+  claimable: Prisma.PaymentWhereInput,
+  extra: Pick<Prisma.PaymentUpdateManyMutationInput, "manual" | "adminNote"> = {},
+): Promise<Payment | null> {
   const paid = await tx.payment.updateMany({
-    where: { id: paymentId, status: "PENDING", expiresAt: { gt: now } },
-    data: { status: "PAID", trxId, paidAt: now },
+    where: { id: paymentId, AND: claimable },
+    data: { status: "PAID", trxId, paidAt: now, ...extra },
   });
   if (paid.count !== 1) return null;
 
-  const used = await tx.smsLog.updateMany({
-    where: { id: smsLogId, isUsed: false },
-    data: { isUsed: true, matchedPaymentId: paymentId, status: "MATCHED" },
-  });
-  if (used.count !== 1) throw new ClaimConflict("SMS already claimed by a concurrent request");
+  if (smsLogId) {
+    const used = await tx.smsLog.updateMany({
+      where: { id: smsLogId, isUsed: false },
+      data: { isUsed: true, matchedPaymentId: paymentId, status: "MATCHED" },
+    });
+    if (used.count !== 1) throw new ClaimConflict("SMS already claimed by a concurrent request");
+  }
 
-  return tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
+  const payment = await tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
+  await queuePaidWebhook(tx, payment);
+  return payment;
+}
+
+/** Tells the merchant site (webhook), the open checkout page and the admin panel that a payment is PAID. */
+function announcePaid(payment: Payment, title: { en: string; bn: string }) {
+  pumpWebhooks();
+  const body = `৳${payment.amount.toFixed(2)} (${payment.method.toUpperCase()}) · TrxID ${payment.trxId ?? ""}`;
+  emitPaymentUpdate(
+    payment.id,
+    {
+      status: "paid",
+      trxId: payment.trxId,
+      paidAt: payment.paidAt?.toISOString() ?? null,
+      expiresAt: payment.expiresAt.toISOString(),
+      serverTime: new Date().toISOString(),
+    },
+    { titleEn: title.en, titleBn: title.bn, bodyEn: body, bodyBn: body, href: "/admin/payments" },
+  );
 }
 
 function isUniqueViolation(e: unknown) {
@@ -74,9 +105,15 @@ export async function expireAllDue(): Promise<number> {
   return r.count;
 }
 
+/** A TrxID older than this (relative to the order) is not accepted by quick verify. */
+const TRX_MAX_AGE_MS = 24 * 60 * 60_000;
+
 /**
- * Auto-match a freshly ingested SMS against active pending payments by
- * method + amount + senderNumber (oldest matching payment wins).
+ * Auto-match an ingested SMS by method + amount + senderNumber.
+ *
+ * What counts is when the phone RECEIVED the SMS, not when it reached us: if the phone was offline,
+ * money sent in time still pays a session that has expired meanwhile. Open sessions are
+ * preferred over expired ones, then the oldest wins.
  */
 export async function autoMatchSms(smsLogId: string): Promise<Payment | null> {
   const settings = await getPaymentSettings();
@@ -87,50 +124,48 @@ export async function autoMatchSms(smsLogId: string): Promise<Payment | null> {
         return null;
       }
 
+      // The admin already approved a payment with this TrxID before the SMS got here: use the SMS up.
+      const approved = await tx.payment.findUnique({ where: { trxId: sms.trxId }, select: { id: true } });
+      if (approved) {
+        await tx.smsLog.updateMany({
+          where: { id: sms.id, isUsed: false },
+          data: { isUsed: true, matchedPaymentId: approved.id, status: "MATCHED" },
+        });
+        return null;
+      }
+
       const now = new Date();
-      const windowStart = new Date(now.getTime() - settings.matchWindowMinutes * 60_000);
-      // The SMS must not pre-date the payment session (5 min slack for phone clock skew).
-      const latestCreatedAt = new Date(sms.receivedAt.getTime() + 5 * 60_000);
+      const receivedAt = sms.receivedAt < now ? sms.receivedAt : now;
+      const windowMinutes = Math.max(settings.matchWindowMinutes, settings.paymentTtlMinutes);
 
       const candidates = await tx.payment.findMany({
         where: {
-          status: "PENDING",
           method: sms.method,
           amount: sms.amount,
           senderNumber: sms.fromNumber,
-          expiresAt: { gt: now },
-          createdAt: { gte: windowStart, lte: latestCreatedAt },
+          // The SMS must not pre-date the payment session (5 min slack for phone clock skew).
+          createdAt: { lte: new Date(receivedAt.getTime() + 5 * 60_000) },
+          OR: [
+            { status: "PENDING", expiresAt: { gt: now } },
+            {
+              status: { in: ["PENDING", "EXPIRED"] },
+              expiresAt: { gte: receivedAt },
+              createdAt: { gte: new Date(receivedAt.getTime() - windowMinutes * 60_000) },
+            },
+          ],
         },
-        orderBy: { createdAt: "asc" },
+        orderBy: [{ status: "asc" }, { createdAt: "asc" }], // enum order: PENDING before EXPIRED
         take: 5,
       });
 
       for (const c of candidates) {
-        const result = await claim(tx, c.id, sms.id, sms.trxId, now);
+        const result = await claim(tx, c.id, sms.id, sms.trxId, now, { status: { in: ["PENDING", "EXPIRED"] } });
         if (result) return result;
       }
       return null;
     }, TX_OPTIONS);
 
-    if (payment) {
-      firePaidWebhook(payment);
-      emitPaymentUpdate(
-        payment.id,
-        {
-          status: "paid",
-          trxId: payment.trxId ?? null,
-          paidAt: payment.paidAt ? payment.paidAt.toISOString() : null,
-          serverTime: new Date().toISOString(),
-        },
-        {
-          titleEn: "Payment Auto-Verified",
-          titleBn: "পেমেন্ট অটো-ভেরিফাই হয়েছে",
-          bodyEn: `৳${payment.amount.toFixed(2)} (${payment.method.toUpperCase()}) · TrxID ${payment.trxId ?? ""}`,
-          bodyBn: `৳${payment.amount.toFixed(2)} (${payment.method.toUpperCase()}) · TrxID ${payment.trxId ?? ""}`,
-          href: "/admin/payments",
-        },
-      );
-    }
+    if (payment) announcePaid(payment, { en: "Payment Auto-Verified", bn: "পেমেন্ট অটো-ভেরিফাই হয়েছে" });
     return payment;
   } catch (e) {
     // Lost a race (SMS claimed via quick-verify at the same moment, or trxId unique clash): not an error.
@@ -207,7 +242,12 @@ export async function verifyByTrxId(paymentId: string, rawTrxId: string, confirm
         );
       }
 
-      const result = await claim(tx, p.id, sms.id, sms.trxId!, now);
+      // Money you received long before this order can't pay for it.
+      if (sms.receivedAt.getTime() < p.createdAt.getTime() - TRX_MAX_AGE_MS) {
+        throw new PaymentError("TRX_TOO_OLD", "This TrxID is too old for this order. Please contact support.", 422);
+      }
+
+      const result = await claim(tx, p.id, sms.id, sms.trxId!, now, { status: "PENDING", expiresAt: { gt: now } });
       if (!result) throw new ClaimConflict("payment no longer pending");
       justPaid = true;
       return result;
@@ -222,24 +262,41 @@ export async function verifyByTrxId(paymentId: string, rawTrxId: string, confirm
     throw e;
   }
 
-  if (justPaid) {
-    firePaidWebhook(payment);
-    emitPaymentUpdate(
-      payment.id,
-      {
-        status: "paid",
-        trxId: payment.trxId ?? null,
-        paidAt: payment.paidAt ? payment.paidAt.toISOString() : null,
-        serverTime: new Date().toISOString(),
-      },
-      {
-        titleEn: "Payment Verified (TrxID)",
-        titleBn: "পেমেন্ট ভেরিফাই হয়েছে",
-        bodyEn: `৳${payment.amount.toFixed(2)} (${payment.method.toUpperCase()}) · TrxID ${payment.trxId ?? ""}`,
-        bodyBn: `৳${payment.amount.toFixed(2)} (${payment.method.toUpperCase()}) · TrxID ${payment.trxId ?? ""}`,
-        href: "/admin/payments",
-      },
-    );
+  if (justPaid) announcePaid(payment, { en: "Payment Verified (TrxID)", bn: "পেমেন্ট ভেরিফাই হয়েছে" });
+  return payment;
+}
+
+/**
+ * Admin override for what automation can't match: wrong sender number, wrong amount, expired session
+ * or an SMS that never arrived. A TrxID is still required, so one transfer can't pay two orders.
+ */
+export async function approveManually(paymentId: string, rawTrxId: string, note?: string): Promise<Payment> {
+  const trxId = normalizeTrxId(rawTrxId);
+  const used = () => new PaymentError("TRX_ALREADY_USED", "This TrxID has already been used for another order.", 409);
+  let payment: Payment;
+  try {
+    payment = await prisma.$transaction(async (tx) => {
+      const p = await tx.payment.findUnique({ where: { id: paymentId } });
+      if (!p) throw new PaymentError("PAYMENT_NOT_FOUND", "Payment not found.", 404);
+      const sms = await tx.smsLog.findUnique({ where: { trxId } });
+      if (p.status !== "PAID" && sms?.isUsed) throw used();
+
+      const result = await claim(
+        tx,
+        p.id,
+        sms?.id ?? null,
+        trxId,
+        new Date(),
+        { status: { in: ["PENDING", "EXPIRED"] } },
+        { manual: true, adminNote: note || null },
+      );
+      if (!result) throw new PaymentError("ALREADY_PAID", "This payment is already completed.", 409);
+      return result;
+    }, TX_OPTIONS);
+  } catch (e) {
+    if (e instanceof ClaimConflict || isUniqueViolation(e)) throw used();
+    throw e;
   }
+  announcePaid(payment, { en: "Payment Approved Manually", bn: "পেমেন্ট হাতে অনুমোদন করা হয়েছে" });
   return payment;
 }

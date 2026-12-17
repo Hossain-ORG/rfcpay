@@ -37,6 +37,8 @@ import {
 } from "lucide-react";
 import { ProviderLogo, ProviderPill } from "@/components/ProviderLogo";
 import { DashboardDatePicker, type DashPeriod } from "@/components/admin/DashboardDatePicker";
+import { PaymentDetailsModal } from "@/components/admin/PaymentDetailsModal";
+import { WalletQrCell } from "@/components/admin/WalletQrCell";
 import { SectionScaffold, StatGlowGrid, type StatCardItem } from "@/components/admin/SectionScaffold";
 import { fmtDigits } from "@/lib/utils";
 import { AppModal, ConfirmModal } from "@/components/ui/app-modal";
@@ -60,6 +62,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { bdDate, type DashRow } from "@/lib/payments/dashboard";
 import type { PaymentDTO, SmsLogDTO, WalletDTO, WebsiteDTO } from "@/lib/payments/serialize";
 import {
   createWalletSchema,
@@ -84,6 +87,16 @@ interface DashboardStats {
   todayPaidCount: number;
   methodBreakdown: Record<Method, { amount: string; count: number }>;
 }
+
+interface DashboardData {
+  period: DashPeriod;
+  rows: DashRow[];
+  smsCounts: Record<string, number>;
+  recentPayments: PaymentDTO[];
+  recentSms: SmsLogDTO[];
+}
+
+const EMPTY_DASHBOARD: DashboardData = { period: "month", rows: [], smsCounts: {}, recentPayments: [], recentSms: [] };
 
 const EMPTY_STATS: DashboardStats = {
   totalPaidVolume: "0.00",
@@ -128,6 +141,21 @@ async function sendJson(url: string, body: unknown, method: "POST" | "PUT" | "PA
   }
   return { httpStatus: res.status, data };
 }
+
+const INTEGRATION_SAMPLE = `POST /api/payments/create
+Headers:
+  Content-Type: application/json
+  x-api-key: <YOUR_COPIED_API_KEY>
+
+Body:
+{
+  "orderId": "ORD-1001",
+  "amount": 500,
+  "method": "bkash",
+  "senderNumber": "01712345678",
+  "customerName": "Novelo",
+  "returnUrl": "https://your-site.com/orders/ORD-1001"
+}`;
 
 const ROUTE_FOR: Record<Tab, string> = {
   dashboard: "/admin/dashboard",
@@ -296,6 +324,8 @@ export default function AdminConsole({
     | null
   >(null);
   const [deleting, setDeleting] = useState(false);
+  const [detailsId, setDetailsId] = useState<string | null>(null);
+  const [copyingConfig, setCopyingConfig] = useState(false);
 
   // ── pagination per table ──
   const [sitePage, setSitePage] = useState(1);
@@ -310,9 +340,9 @@ export default function AdminConsole({
 
   // ── dashboard date filter ──
   const [dashPeriod, setDashPeriod] = useState<DashPeriod>("month");
-  const [dashDay, setDashDay] = useState(() => new Date().toISOString().slice(0, 10));
-  const [dashMonth, setDashMonth] = useState(() => new Date().toISOString().slice(0, 7));
-  const [dashYear, setDashYear] = useState(() => new Date().toISOString().slice(0, 4));
+  const [dashDay, setDashDay] = useState(() => bdDate());
+  const [dashMonth, setDashMonth] = useState(() => bdDate().slice(0, 7));
+  const [dashYear, setDashYear] = useState(() => bdDate().slice(0, 4));
   const [hoveredBar, setHoveredBar] = useState<number | null>(null);
 
   useEffect(() => {
@@ -331,17 +361,21 @@ export default function AdminConsole({
     }
     setHydrated(true);
 
-    if (isLogin) return () => mq.removeEventListener("change", onMqChange);
+    return () => mq.removeEventListener("change", onMqChange);
+  }, []);
+
+  const loadNotifications = useCallback(() => {
     fetch("/api/admin/notifications", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (d?.notifications && Array.isArray(d.notifications)) {
-          setNotifications(d.notifications);
-        }
+        if (Array.isArray(d?.notifications)) setNotifications(d.notifications);
       })
       .catch(() => undefined);
-    return () => mq.removeEventListener("change", onMqChange);
-  }, [isLogin]);
+  }, []);
+
+  useEffect(() => {
+    if (!isLogin) loadNotifications();
+  }, [isLogin, loadNotifications]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -380,6 +414,7 @@ export default function AdminConsole({
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [smsCounts, setSmsCounts] = useState<Record<string, number>>({});
   const [stats, setStats] = useState<DashboardStats>(EMPTY_STATS);
+  const [dashboard, setDashboard] = useState<DashboardData>(EMPTY_DASHBOARD);
   const [filters, setFilters] = useState({ paymentStatus: "", smsStatus: "", method: "", websiteId: "" });
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -419,40 +454,73 @@ export default function AdminConsole({
   const [liveModalOpen, setLiveModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
+  const overviewQuery = useMemo(() => {
     const qs = new URLSearchParams(Object.entries(filters).filter(([, v]) => v));
     qs.set("limit", "200");
-    try {
-      const res = await fetch(`/api/admin/overview?${qs}`, { cache: "no-store" });
-      if (res.status === 401) {
-        router.push("/admin/login");
-        return;
-      }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setPayments(data.payments ?? []);
-      setSmsLogs(data.smsLogs ?? []);
-      setWebsites(data.websites ?? []);
-      setWallets(data.wallets ?? []);
-      setCounts(data.counts ?? {});
-      setSmsCounts(data.smsCounts ?? {});
-      if (data.stats) setStats(data.stats);
-      lastLoadErr.current = null;
-    } catch (e) {
-      const msg = (e as Error).message || (lang === "bn" ? "ডাটা লোড করতে ব্যর্থ হয়েছে।" : "Failed to load data.");
-      if (lastLoadErr.current !== msg) {
-        lastLoadErr.current = msg;
-        toast.error(msg);
-      }
-    } finally {
-      setInitialLoading(false);
+    qs.set("period", dashPeriod);
+    if (dashPeriod !== "all") qs.set("date", dashPeriod === "day" ? dashDay : dashPeriod === "month" ? dashMonth : dashYear);
+    return qs.toString();
+  }, [filters, dashPeriod, dashDay, dashMonth, dashYear]);
+  const overviewQueryRef = useRef(overviewQuery);
+  overviewQueryRef.current = overviewQuery;
+  const loadState = useRef({ running: false, again: false, timer: undefined as ReturnType<typeof setTimeout> | undefined });
+  const wasConnected = useRef(false);
+
+  const fetchOverview = useCallback(async () => {
+    const state = loadState.current;
+    if (state.running) {
+      state.again = true;
+      return;
     }
-  }, [filters, router, lang]);
+    state.running = true;
+    do {
+      state.again = false;
+      const query = overviewQueryRef.current;
+      try {
+        const res = await fetch(`/api/admin/overview?${query}`, { cache: "no-store" });
+        if (res.status === 401) {
+          router.push("/admin/login");
+          break;
+        }
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+        if (query !== overviewQueryRef.current) {
+          state.again = true; // filters changed meanwhile: this answer is for the old ones
+          continue;
+        }
+        setPayments(data.payments ?? []);
+        setSmsLogs(data.smsLogs ?? []);
+        setWebsites(data.websites ?? []);
+        setWallets(data.wallets ?? []);
+        setCounts(data.counts ?? {});
+        setSmsCounts(data.smsCounts ?? {});
+        if (data.stats) setStats(data.stats);
+        if (data.dashboard) setDashboard(data.dashboard);
+        lastLoadErr.current = null;
+      } catch (e) {
+        const msg =
+          (e as Error).message || (langRef.current === "bn" ? "ডাটা লোড করতে ব্যর্থ হয়েছে।" : "Failed to load data.");
+        if (lastLoadErr.current !== msg) {
+          lastLoadErr.current = msg;
+          toast.error(msg);
+        }
+      }
+      setInitialLoading(false);
+    } while (state.again);
+    state.running = false;
+  }, [router]);
+
+  /** Refreshes the data. Saving something also triggers a live event, so calls close together become one request. */
+  const load = useCallback(() => {
+    clearTimeout(loadState.current.timer);
+    loadState.current.timer = setTimeout(fetchOverview, 250);
+  }, [fetchOverview]);
 
   useEffect(() => {
     if (isLogin) return;
-    load();
-  }, [load, isLogin]);
+    const timer = setTimeout(fetchOverview, 0);
+    return () => clearTimeout(timer);
+  }, [overviewQuery, fetchOverview, isLogin]);
 
   useEffect(() => {
     if (isLogin) return;
@@ -526,8 +594,26 @@ export default function AdminConsole({
       }
       load();
     });
+    // EventSource reconnects by itself; after a gap, fetch once what was missed.
+    es.addEventListener("connected", () => {
+      if (wasConnected.current) {
+        load();
+        loadNotifications();
+      }
+      wasConnected.current = true;
+    });
     return () => es.close();
-  }, [autoRefresh, load, router, isLogin]);
+  }, [autoRefresh, load, loadNotifications, router, isLogin]);
+
+  // Nothing announces an expiry, so wake up once when the next pending payment runs out.
+  useEffect(() => {
+    if (isLogin || !autoRefresh) return;
+    const next = Math.min(...payments.filter((p) => p.status === "pending").map((p) => new Date(p.expiresAt).getTime()));
+    if (!Number.isFinite(next)) return;
+    const left = next - Date.now();
+    const timer = setTimeout(load, left > 0 ? left + 1000 : 15_000);
+    return () => clearTimeout(timer);
+  }, [payments, autoRefresh, isLogin, load]);
 
   // ── filtered + paginated slices ──
   const filteredWebsites = useMemo(
@@ -571,10 +657,29 @@ export default function AdminConsole({
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      /* ignore */
+      // navigator.clipboard only exists on https:// and localhost
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
     }
     setCopiedId(key);
     setTimeout(() => setCopiedId(null), 1500);
+  }
+
+  async function copyAppConfig() {
+    setCopyingConfig(true);
+    const r = await sendJson("/api/admin/app-config", { origin: window.location.origin });
+    setCopyingConfig(false);
+    const code = (r.data as { code?: string } | null)?.code;
+    if (!code) {
+      toast.error(lang === "bn" ? "সেটআপ কোড পাওয়া যায়নি।" : "Could not get the setup code.");
+      return;
+    }
+    await copyText(code, "app-config");
+    toast.success(lang === "bn" ? "সেটআপ কোড কপি হয়েছে।" : "Setup code copied.");
   }
 
   async function onLogout() {
@@ -690,7 +795,12 @@ export default function AdminConsole({
     setBusy(true);
     const isEdit = !!editingWallet;
     const r = isEdit
-      ? await sendJson(`/api/admin/wallets/${editingWallet!.id}`, parsed.data, "PATCH")
+      ? await sendJson(
+          `/api/admin/wallets/${editingWallet!.id}`,
+          // Not isActive: the schema defaults it to true, which would switch a paused number back on.
+          { method: parsed.data.method, number: parsed.data.number, label: parsed.data.label },
+          "PATCH",
+        )
       : await sendJson("/api/admin/wallets", parsed.data, "POST");
     setBusy(false);
     const d = r.data as { error?: string; fieldErrors?: Record<string, string>; wallet?: WalletDTO };
@@ -815,21 +925,8 @@ export default function AdminConsole({
   };
 
   const dashData = useMemo(() => {
-    const inPeriod = (iso: string) => {
-      if (dashPeriod === "all") return true;
-      const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return false;
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, "0");
-      const day = String(d.getDate()).padStart(2, "0");
-      if (dashPeriod === "day") return `${y}-${m}-${day}` === dashDay;
-      if (dashPeriod === "month") return `${y}-${m}` === dashMonth;
-      return String(y) === dashYear;
-    };
-
-    const fp = payments.filter((p) => inPeriod(p.createdAt));
-    const fs = smsLogs.filter((s) => inPeriod(s.createdAt));
-
+    // Right after switching period the old answer is still here, with differently shaped buckets.
+    const rows = dashboard.period === dashPeriod ? dashboard.rows : [];
     let paidVolume = 0;
     let paidCount = 0;
     let pendingCount = 0;
@@ -840,25 +937,22 @@ export default function AdminConsole({
       rocket: { amount: 0, count: 0 },
     };
 
-    for (const p of fp) {
-      if (p.status === "paid") {
-        const amt = Number(p.amount) || 0;
-        paidVolume += amt;
-        paidCount += 1;
-        const m = p.method as Method;
-        if (byMethod[m]) {
-          byMethod[m].amount += amt;
-          byMethod[m].count += 1;
-        }
-      } else if (p.status === "pending") {
-        pendingCount += 1;
+    for (const r of rows) {
+      if (r.status === "paid") {
+        paidVolume += r.amount;
+        paidCount += r.count;
+        byMethod[r.method].amount += r.amount;
+        byMethod[r.method].count += r.count;
+      } else if (r.status === "pending") {
+        pendingCount += r.count;
       } else {
-        expiredCount += 1;
+        expiredCount += r.count;
       }
     }
 
-    const matchedSms = fs.filter((s) => s.status === "MATCHED").length;
-    const rejectedSms = fs.filter((s) => s.status === "REJECTED").length;
+    const matchedSms = dashboard.smsCounts.MATCHED ?? 0;
+    const rejectedSms = dashboard.smsCounts.REJECTED ?? 0;
+    const smsTotal = Object.values(dashboard.smsCounts).reduce((a, b) => a + b, 0);
 
     const methodColors: Record<Method, string> = {
       bkash: "#e2136e",
@@ -874,59 +968,43 @@ export default function AdminConsole({
       color: methodColors[m],
     }));
 
-    // Build chart buckets based on selected period
+    // Chart buckets for the selected period
     let buckets: { label: string; amount: number; count: number }[] = [];
+    const add = (b: (typeof buckets)[number] | undefined, r: DashRow) => {
+      if (!b) return;
+      b.count += r.count;
+      if (r.status === "paid") b.amount += r.amount;
+    };
     if (dashPeriod === "day") {
       buckets = Array.from({ length: 12 }, (_, idx) => ({
         label: `${String(idx * 2).padStart(2, "0")}:00`,
         amount: 0,
         count: 0,
       }));
-      for (const p of fp) {
-        const h = new Date(p.createdAt).getHours();
-        const slot = Math.min(11, Math.floor(h / 2));
-        buckets[slot].count += 1;
-        if (p.status === "paid") buckets[slot].amount += Number(p.amount) || 0;
-      }
+      for (const r of rows) add(buckets[Math.floor(Number(r.bucket) / 2)], r);
     } else if (dashPeriod === "month") {
       const [yy, mm] = dashMonth.split("-").map(Number);
       const daysInMonth = yy && mm ? new Date(yy, mm, 0).getDate() : 30;
-      buckets = Array.from({ length: daysInMonth }, (_, i) => ({
-        label: String(i + 1),
-        amount: 0,
-        count: 0,
-      }));
-      for (const p of fp) {
-        const dayIdx = new Date(p.createdAt).getDate() - 1;
-        if (buckets[dayIdx]) {
-          buckets[dayIdx].count += 1;
-          if (p.status === "paid") buckets[dayIdx].amount += Number(p.amount) || 0;
-        }
-      }
+      buckets = Array.from({ length: daysInMonth }, (_, i) => ({ label: String(i + 1), amount: 0, count: 0 }));
+      for (const r of rows) add(buckets[Number(r.bucket) - 1], r);
     } else if (dashPeriod === "year") {
       const monthNames =
         lang === "bn"
           ? ["জানু", "ফেব্রু", "মার্চ", "এপ্রি", "মে", "জুন", "জুলা", "আগ", "সেপ্টে", "অক্টো", "নভে", "ডিসে"]
           : ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
       buckets = monthNames.map((label) => ({ label, amount: 0, count: 0 }));
-      for (const p of fp) {
-        const mIdx = new Date(p.createdAt).getMonth();
-        if (buckets[mIdx]) {
-          buckets[mIdx].count += 1;
-          if (p.status === "paid") buckets[mIdx].amount += Number(p.amount) || 0;
-        }
-      }
+      for (const r of rows) add(buckets[Number(r.bucket) - 1], r);
     } else {
       const map = new Map<string, { label: string; amount: number; count: number }>();
-      const sorted = [...fp].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
-      for (const p of sorted) {
-        const d = new Date(p.createdAt);
-        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-        const label = d.toLocaleDateString(lang === "bn" ? "bn-BD" : "en-US", { day: "numeric", month: "short" });
-        const cur = map.get(key) ?? { label, amount: 0, count: 0 };
-        cur.count += 1;
-        if (p.status === "paid") cur.amount += Number(p.amount) || 0;
-        map.set(key, cur);
+      for (const r of rows) {
+        if (!map.has(r.bucket)) {
+          const label = new Date(`${r.bucket}T00:00:00`).toLocaleDateString(lang === "bn" ? "bn-BD" : "en-US", {
+            day: "numeric",
+            month: "short",
+          });
+          map.set(r.bucket, { label, amount: 0, count: 0 });
+        }
+        add(map.get(r.bucket), r);
       }
       buckets = Array.from(map.values()).slice(-12);
       if (buckets.length === 0) {
@@ -937,19 +1015,18 @@ export default function AdminConsole({
     const maxAmount = Math.max(1, ...buckets.map((b) => b.amount));
 
     return {
-      fp,
-      fs,
       paidVolume,
       paidCount,
       pendingCount,
       expiredCount,
+      smsTotal,
       matchedSms,
       rejectedSms,
       methodShare,
       buckets,
       maxAmount,
     };
-  }, [payments, smsLogs, dashPeriod, dashDay, dashMonth, dashYear, lang]);
+  }, [dashboard, dashPeriod, dashMonth, lang]);
 
   // Common Dashboard Stat Cards
   const dashboardStats: StatCardItem[] = [
@@ -969,7 +1046,7 @@ export default function AdminConsole({
     },
     {
       label: lang === "bn" ? "পেমেন্ট অর্ডার" : "Payment Orders",
-      value: dashData.fp.length,
+      value: dashData.paidCount + dashData.pendingCount + dashData.expiredCount,
       sub:
         lang === "bn"
           ? `পেন্ডিং: ${fmtDigits(dashData.pendingCount, lang)} · মেয়াদোত্তীর্ণ: ${fmtDigits(dashData.expiredCount, lang)}`
@@ -986,7 +1063,7 @@ export default function AdminConsole({
     },
     {
       label: lang === "bn" ? "এসএমএস অটো-ম্যাচ" : "SMS Auto-Match",
-      value: dashData.fs.length,
+      value: dashData.smsTotal,
       sub:
         lang === "bn"
           ? `ম্যাচড: ${fmtDigits(dashData.matchedSms, lang)} · স্পুফ ব্লক: ${fmtDigits(dashData.rejectedSms, lang)}`
@@ -1551,7 +1628,7 @@ export default function AdminConsole({
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {dashData.fp.slice(0, 5).map((p) => (
+                        {dashboard.recentPayments.map((p) => (
                           <TableRow key={p.id}>
                             <TableCell>
                               <div className="site-chip">
@@ -1591,7 +1668,7 @@ export default function AdminConsole({
                             </TableCell>
                           </TableRow>
                         ))}
-                        {dashData.fp.length === 0 && (
+                        {dashboard.recentPayments.length === 0 && (
                           <TableRow>
                             <TableCell colSpan={5} className="py-6 text-center text-muted-foreground">
                               {lang === "bn" ? "এই সময়ে কোনো পেমেন্ট নেই।" : "No payments in this period."}
@@ -1621,7 +1698,7 @@ export default function AdminConsole({
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {dashData.fs.slice(0, 5).map((s) => (
+                        {dashboard.recentSms.map((s) => (
                           <TableRow key={s.id}>
                             <TableCell className="font-digits text-sm text-muted-foreground">{s.senderId}</TableCell>
                             <TableCell>
@@ -1639,7 +1716,7 @@ export default function AdminConsole({
                             <TableCell className="font-digits text-sm text-muted-foreground">{s.trxId ?? "—"}</TableCell>
                           </TableRow>
                         ))}
-                        {dashData.fs.length === 0 && (
+                        {dashboard.recentSms.length === 0 && (
                           <TableRow>
                             <TableCell colSpan={4} className="py-6 text-center text-muted-foreground">
                               {lang === "bn" ? "এই সময়ে কোনো এসএমএস লগ নেই।" : "No SMS logs in this period."}
@@ -1925,7 +2002,7 @@ export default function AdminConsole({
                       variant="outline"
                       onClick={() =>
                         copyText(
-                          `POST /api/payments/create\nHeaders:\n  Content-Type: application/json\n  x-api-key: <YOUR_COPIED_API_KEY>\n\nBody:\n{\n  "orderId": "ORD-1001",\n  "amount": 500,\n  "method": "bkash",\n  "senderNumber": "01712345678",\n  "customerName": "Novelo"\n}`,
+                          INTEGRATION_SAMPLE,
                           "integration-docs",
                         )
                       }
@@ -1950,7 +2027,7 @@ export default function AdminConsole({
                     type="button"
                     onClick={() =>
                       copyText(
-                        `POST /api/payments/create\nHeaders:\n  Content-Type: application/json\n  x-api-key: <YOUR_COPIED_API_KEY>\n\nBody:\n{\n  "orderId": "ORD-1001",\n  "amount": 500,\n  "method": "bkash",\n  "senderNumber": "01712345678",\n  "customerName": "Novelo"\n}`,
+                        INTEGRATION_SAMPLE,
                         "integration-docs",
                       )
                     }
@@ -1964,19 +2041,7 @@ export default function AdminConsole({
                       <Copy className="h-4 w-4" />
                     )}
                   </button>
-                  <pre className="m-0 max-h-[300px] overflow-auto rounded-xl border border-slate-800 bg-slate-950/90 p-4 pr-12 font-mono text-xs leading-relaxed text-slate-200">{`POST /api/payments/create
-Headers:
-  Content-Type: application/json
-  x-api-key: <YOUR_COPIED_API_KEY>
-
-Body:
-{
-  "orderId": "ORD-1001",
-  "amount": 500,
-  "method": "bkash",
-  "senderNumber": "01712345678",
-  "customerName": "Novelo"
-}`}</pre>
+                  <pre className="m-0 max-h-[300px] overflow-auto rounded-xl border border-slate-800 bg-slate-950/90 p-4 pr-12 font-mono text-xs leading-relaxed text-slate-200">{INTEGRATION_SAMPLE}</pre>
                 </div>
               </AppModal>
             </>
@@ -2091,6 +2156,7 @@ Body:
                       <TableHead>{lang === "bn" ? "প্রোভাইডার" : "Provider"}</TableHead>
                       <TableHead>{lang === "bn" ? "নম্বর" : "Number"}</TableHead>
                       <TableHead>{lang === "bn" ? "লেবেল" : "Label"}</TableHead>
+                      <TableHead>QR</TableHead>
                       <TableHead>{lang === "bn" ? "অবস্থা" : "Status"}</TableHead>
                       <TableHead className="text-right">{lang === "bn" ? "অ্যাকশন" : "Action"}</TableHead>
                     </TableRow>
@@ -2098,7 +2164,7 @@ Body:
                   <TableBody>
                     {pagedWallets.length === 0 && (
                       <TableRow>
-                        <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                        <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
                           {lang === "bn" ? "কোনো নম্বর যোগ করা হয়নি।" : "No wallets added yet. Fallback Settings will be used."}
                         </TableCell>
                       </TableRow>
@@ -2109,6 +2175,7 @@ Body:
                         <TableCell><ProviderPill method={w.method as Method} /></TableCell>
                         <TableCell className="font-digits text-sm text-muted-foreground">{w.number}</TableCell>
                         <TableCell className="text-sm text-muted-foreground">{w.label}</TableCell>
+                        <TableCell><WalletQrCell wallet={w} lang={lang} onChanged={load} /></TableCell>
                         <TableCell>
                           <button type="button" onClick={() => toggleWallet(w)} className="cursor-pointer">
                             <Badge variant={w.isActive ? "success" : "outline"}>
@@ -2433,6 +2500,11 @@ Body:
                       <TableCell className="font-digits text-sm text-muted-foreground">{p.trxId ?? "—"}</TableCell>
                       <TableCell className="text-right">
                         <div className="inline-flex items-center gap-2">
+                          <Button type="button" variant="outline" size="sm" onClick={() => setDetailsId(p.id)}>
+                            {p.status === "paid"
+                              ? lang === "bn" ? "বিস্তারিত" : "Details"
+                              : lang === "bn" ? "অনুমোদন" : "Approve"}
+                          </Button>
                           <a
                             href={`/pay/${p.id}`}
                             target="_blank"
@@ -2450,6 +2522,15 @@ Body:
               </Table>
             </SectionScaffold>
           )}
+
+          <PaymentDetailsModal
+            paymentId={detailsId}
+            lang={lang}
+            onClose={() => {
+              setDetailsId(null);
+              load();
+            }}
+          />
 
           {/* ══════════════════ TAB: SMS LOGS ══════════════════ */}
           {tab === "sms" && (
@@ -2687,16 +2768,29 @@ Body:
                   </CardHeader>
                   <CardContent className="space-y-4">
                     <div className="space-y-1.5">
+                      <Label>{lang === "bn" ? "অ্যাপ সেটআপ কোড" : "App Setup Code"}</Label>
+                      <p className="text-xs text-muted-foreground">
+                        {lang === "bn"
+                          ? "ফোনের ব্রাউজারে এই পেজ খুলে কোডটি কপি করে অ্যাপে পেস্ট করুন। এতে গোপন কী আছে, কাউকে দেবেন না।"
+                          : "Open this page in the phone's browser, copy the code and paste it into the app. It contains secret keys, never share it."}
+                      </p>
+                      <Button type="button" variant="outline" size="sm" loading={copyingConfig} onClick={copyAppConfig}>
+                        {copiedId === "app-config" ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4" />}
+                        {lang === "bn" ? "সেটআপ কোড কপি করুন" : "Copy setup code"}
+                      </Button>
+                    </div>
+
+                    <div className="space-y-1.5">
                       <Label>{lang === "bn" ? "SMS ইনজেশন এন্ডপয়েন্ট" : "SMS Ingest Endpoint"}</Label>
                       <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/30 px-3 py-2">
                         <code className="flex-1 truncate font-mono text-xs">
-                          {typeof window !== "undefined" ? `${window.location.origin}/api/sms/ingest` : "/api/sms/ingest"}
+                          {hydrated ? `${window.location.origin}/api/sms/ingest` : "/api/sms/ingest"}
                         </code>
                         <button
                           type="button"
                           onClick={() =>
                             copyText(
-                              typeof window !== "undefined" ? `${window.location.origin}/api/sms/ingest` : "/api/sms/ingest",
+                              `${window.location.origin}/api/sms/ingest`,
                               "sms-ingest-url",
                             )
                           }

@@ -28,6 +28,7 @@ export interface PaymentStatusEvent {
   status: "pending" | "paid" | "expired";
   trxId: string | null;
   paidAt: string | null;
+  expiresAt: string;
   serverTime: string;
 }
 
@@ -82,14 +83,19 @@ const globalForBus = globalThis as unknown as {
 function getBus(): EventEmitter {
   if (!globalForBus.__mfsRealtimeBus) {
     const emitter = new EventEmitter();
-    emitter.setMaxListeners(200);
+    emitter.setMaxListeners(0); // one listener per open browser tab
     globalForBus.__mfsRealtimeBus = emitter;
   }
   return globalForBus.__mfsRealtimeBus;
 }
 
-/** Deletes notifications older than 90 days from the database. */
+const PRUNE_EVERY_MS = 60 * 60 * 1000;
+let lastPrunedAt = 0;
+
+/** Deletes notifications older than 90 days from the database (at most once an hour). */
 export async function pruneOldNotifications(): Promise<number> {
+  if (Date.now() - lastPrunedAt < PRUNE_EVERY_MS) return 0;
+  lastPrunedAt = Date.now();
   const cutoff = new Date(Date.now() - RETENTION_MS);
   const res = await prisma.adminNotification.deleteMany({
     where: { createdAt: { lt: cutoff } },
@@ -134,7 +140,7 @@ export function emitAdminUpdate(
       },
     })
     .then(() => pruneOldNotifications())
-    .catch(() => undefined);
+    .catch((e) => console.error("[notifications] could not be saved", e));
 }
 
 export function onAdminUpdate(listener: (payload: AdminUpdatePayload) => void) {

@@ -46,17 +46,33 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
 
     const receiverNumber = await resolveReceiverNumber(input.method, existing.websiteId);
 
-    const updated = await prisma.payment.update({
-      where: { id: paymentId },
+    if (!receiverNumber) {
+      return NextResponse.json(
+        { error: "এই পদ্ধতিতে এখন পেমেন্ট নেওয়া যাচ্ছে না। অন্য পদ্ধতি বেছে নিন।", code: "METHOD_UNAVAILABLE" },
+        { status: 409 },
+      );
+    }
+
+    // Conditional: the SMS may have paid this session a moment ago.
+    const changed = await prisma.payment.updateMany({
+      where: { id: paymentId, status: "PENDING" },
       data: {
         method: input.method,
         senderNumber: input.senderNumber,
-        receiverNumber: receiverNumber || null,
+        receiverNumber,
       },
+    });
+    if (changed.count !== 1) {
+      return NextResponse.json({ error: "Payment session is no longer pending." }, { status: 409 });
+    }
+    const updated = await prisma.payment.findUniqueOrThrow({
+      where: { id: paymentId },
       include: { website: { select: { id: true, name: true, domain: true, logoUrl: true, supportNumber: true } } },
     });
 
-    emitAdminUpdate("payment", updated.id);
+    if (existing.method !== updated.method || existing.senderNumber !== updated.senderNumber) {
+      emitAdminUpdate("payment", updated.id);
+    }
 
     return NextResponse.json({
       ok: true,

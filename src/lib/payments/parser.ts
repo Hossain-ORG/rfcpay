@@ -116,7 +116,7 @@ const TEMPLATES: Record<MfsMethod, { templates: Template[]; trx: RegExp }> = {
       // "Cash In Tk 1,000.00 from 01712345678 successful. Fee Tk 0.00. Balance Tk 2,000.00. TrxID 9BC7D8E6F5 at ..."
       { kind: "cash_in", re: new RegExp(String.raw`cash\s*in\s*${TK}\s*${AMT}\s*from\s*${PHONE}`, "i") },
     ],
-    trx: /\btrx\s*id\s*[:#]?\s*([A-Z0-9]{8,12})\b/i,
+    trx: /\btrx\s*id\s*[:#]?\s*([A-Z0-9]{8,12})\b/gi,
   },
   nagad: {
     templates: [
@@ -125,7 +125,7 @@ const TEMPLATES: Record<MfsMethod, { templates: Template[]; trx: RegExp }> = {
       // "Cash In Received.\nAmount: Tk 1000.00\nUddokta: 01712345678\nTxnID: 73A1B2C3\n..."
       { kind: "cash_in", re: new RegExp(String.raw`cash\s*in received\.?\s*amount\s*:\s*${TK}\s*${AMT}\s*(?:uddokta|agent)\s*:\s*${PHONE}`, "i") },
     ],
-    trx: /\btxn\s*id\s*[:#]?\s*([A-Z0-9]{6,14})\b/i,
+    trx: /\btxn\s*id\s*[:#]?\s*([A-Z0-9]{6,14})\b/gi,
   },
   rocket: {
     templates: [
@@ -134,7 +134,7 @@ const TEMPLATES: Record<MfsMethod, { templates: Template[]; trx: RegExp }> = {
       // "Cash-In Tk1,000.00 from A/C:017123456789 successful. ... TxnId:1234567890 ..."
       { kind: "cash_in", re: new RegExp(String.raw`cash[\s-]*in\s*${TK}\s*${AMT}\s*from\s*a\/c\s*[:#]?\s*${PHONE}`, "i") },
     ],
-    trx: /\btxn\s*id\s*[:#]?\s*([A-Z0-9]{6,14})\b/i,
+    trx: /\btxn\s*id\s*[:#]?\s*([A-Z0-9]{6,14})\b/gi,
   },
 };
 
@@ -159,7 +159,8 @@ export function parseSms(rawMessage: string, senderId: string): ParseResult {
 
     const amount = normalizeAmount(m[1]);
     const fromNumber = normalizeBdNumber(m[2]);
-    const trxMatch = spec.trx.exec(text);
+    // The real ID comes last; a "Ref" typed by the sender may itself contain "TrxID …".
+    const trxMatch = [...text.matchAll(spec.trx)].at(-1);
 
     if (!amount) return { status: "unparsed", method, reason: "Could not read a valid amount." };
     if (!fromNumber) return { status: "unparsed", method, reason: `Could not read a valid sender number from "${m[2]}".` };

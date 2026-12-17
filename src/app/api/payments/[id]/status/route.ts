@@ -19,6 +19,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     return NextResponse.json(
       {
         paymentId: p.id,
+        orderId: p.orderId,
         status: p.status.toLowerCase(),
         amount: p.amount.toFixed(2),
         method: p.method,

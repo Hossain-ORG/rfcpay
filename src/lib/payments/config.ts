@@ -1,23 +1,26 @@
 import fs from "node:fs";
 import path from "node:path";
+import { prisma } from "@/lib/db";
 import { getEnv } from "@/lib/env";
 import type { MfsMethod } from "./parser";
 
-export function receiverNumber(method: MfsMethod): string {
-  const env = getEnv();
-  return { bkash: env.BKASH_PERSONAL_NUMBER, nagad: env.NAGAD_PERSONAL_NUMBER, rocket: env.ROCKET_PERSONAL_NUMBER }[method];
-}
+export const qrUploadUrl = (id: string) => `/api/qr/${id}`;
 
-export function qrImagePath(method: MfsMethod): string {
-  return `/qr/${method}.png`;
-}
-
-export function qrImageExists(method: MfsMethod): boolean {
-  try {
-    return fs.existsSync(path.join(process.cwd(), "public", "qr", `${method}.png`));
-  } catch {
-    return false;
+/**
+ * Public URL of the QR image for a receiver number, or null when none was uploaded.
+ * An image uploaded in Admin → Wallets wins, then `public/qr/<method>-<number>.png`,
+ * then the shared `public/qr/<method>.png`.
+ */
+export async function qrImageFor(method: MfsMethod, receiverNumber: string): Promise<string | null> {
+  const uploaded = await prisma.qrImage.findUnique({
+    where: { method_number: { method, number: receiverNumber } },
+    select: { id: true },
+  });
+  if (uploaded) return qrUploadUrl(uploaded.id);
+  for (const name of [`${method}-${receiverNumber}.png`, `${method}.png`]) {
+    if (fs.existsSync(path.join(process.cwd(), "public", "qr", name))) return `/qr/${name}`;
   }
+  return null;
 }
 
 export function appBaseUrl(requestUrl?: string): string {

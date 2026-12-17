@@ -81,3 +81,8 @@ export async function consumeNonce(signature: string): Promise<boolean> {
   }
   return true;
 }
+
+/** Forgets a nonce whose request failed on our side, so the phone's retry isn't refused as a replay. */
+export async function releaseNonce(signature: string): Promise<void> {
+  await prisma.ingestNonce.deleteMany({ where: { signature } }).catch(() => undefined);
+}

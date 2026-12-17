@@ -1,4 +1,4 @@
-import type { MfsWallet, Payment, SmsLog, Website } from "@prisma/client";
+import type { MfsWallet, Payment, SmsLog, WebhookDelivery, Website } from "@prisma/client";
 
 export type PaymentWithWebsite = Payment & {
   website?: Pick<Website, "id" | "name" | "domain" | "logoUrl" | "supportNumber"> | null;
@@ -18,6 +18,8 @@ export function serializePayment(p: PaymentWithWebsite) {
     senderNumber: p.senderNumber,
     receiverNumber: p.receiverNumber,
     customerName: p.customerName,
+    returnUrl: p.returnUrl,
+    manual: p.manual,
     trxId: p.trxId,
     status: p.status.toLowerCase() as "pending" | "paid" | "expired",
     expiresAt: p.expiresAt.toISOString(),
@@ -65,6 +67,7 @@ export function serializeWebsite(
 
 export function serializeWallet(
   w: MfsWallet & { website?: Pick<Website, "id" | "name"> | null },
+  qrUrl: string | null = null,
 ) {
   return {
     id: w.id,
@@ -73,11 +76,27 @@ export function serializeWallet(
     method: w.method,
     number: w.number,
     label: w.label,
+    qrUrl,
     isActive: w.isActive,
     createdAt: w.createdAt.toISOString(),
   };
 }
 
+export function serializeDelivery(d: WebhookDelivery) {
+  return {
+    id: d.id,
+    url: d.url,
+    status: d.status,
+    attempts: d.attempts,
+    nextAttemptAt: d.status === "PENDING" ? d.nextAttemptAt.toISOString() : null,
+    lastAttemptAt: d.lastAttemptAt?.toISOString() ?? null,
+    lastError: d.lastError,
+    deliveredAt: d.deliveredAt?.toISOString() ?? null,
+    createdAt: d.createdAt.toISOString(),
+  };
+}
+
+export type DeliveryDTO = ReturnType<typeof serializeDelivery>;
 export type PaymentDTO = ReturnType<typeof serializePayment>;
 export type SmsLogDTO = ReturnType<typeof serializeSmsLog>;
 export type WebsiteDTO = ReturnType<typeof serializeWebsite>;

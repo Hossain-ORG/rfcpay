@@ -1,13 +1,19 @@
 import { NextResponse } from "next/server";
 import { SESSION_COOKIE, constantTimeEqual, createSessionToken } from "@/lib/auth";
 import { jsonError, readJson } from "@/lib/http";
+import { LoginGuard } from "@/lib/rate-limit";
 import { loginSchema } from "@/lib/payments/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const guard = new LoginGuard();
+
 export async function POST(req: Request) {
   try {
+    if (guard.isBlocked(req.headers)) {
+      return NextResponse.json({ error: "Too many failed attempts. Try again in 15 minutes." }, { status: 429 });
+    }
     const { username, password } = loginSchema.parse(await readJson(req));
     const expectedPassword = process.env.ADMIN_PASSWORD;
 
@@ -23,10 +29,12 @@ export async function POST(req: Request) {
       const okUser = constantTimeEqual(username, "admin");
       const okPass = constantTimeEqual(password, expectedPassword);
       if (!okUser || !okPass) {
+        guard.fail(req.headers);
         return NextResponse.json({ error: "Invalid username or password." }, { status: 401 });
       }
     }
 
+    guard.succeed(req.headers);
     const { token, expiresAt } = await createSessionToken();
     const res = NextResponse.json({ ok: true, expiresAt: expiresAt.toISOString() });
     res.cookies.set(SESSION_COOKIE, token, {

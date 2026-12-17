@@ -10,11 +10,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { isValidBdNumber, normalizeBdNumber, type MfsMethod } from "@/lib/payments/parser";
 import type { PaymentDTO } from "@/lib/payments/serialize";
+import type { PaymentStatusEvent } from "@/lib/realtime/bus";
 import { extractFieldErrors, verifyPaymentSchema } from "@/lib/payments/validation";
 
 const LABEL: Record<MfsMethod, string> = { bkash: "bKash", nagad: "Nagad", rocket: "Rocket" };
 const METHODS: MfsMethod[] = ["bkash", "rocket", "nagad"];
-const POLL_MS = 4000;
+const EXPIRY_RETRY_MS = 5000;
+const RETURN_AFTER_S = 5;
 
 type Status = PaymentDTO["status"];
 type Step = "method" | "sender" | "send_money" | "trx_verify";
@@ -37,10 +39,34 @@ const senderStepSchema = z.object({
     }),
 });
 
+/** Receiver number ("" = not set up) and QR image for each provider. */
+export type PayChannels = Record<MfsMethod, { receiver: string; qr: string | null }>;
+
 interface Props {
   initial: PaymentDTO;
-  receiverNumber: string;
-  qrImage: string | null;
+  channels: PayChannels;
+}
+
+/** The status here is only a hint for the shop's page; the shop must trust its webhook or the status API. */
+function returnLink(p: PaymentDTO, status: "paid" | "expired" | "cancelled"): string | null {
+  if (!p.returnUrl) return null;
+  const url = new URL(p.returnUrl);
+  url.searchParams.set("paymentId", p.id);
+  url.searchParams.set("orderId", p.orderId);
+  url.searchParams.set("status", status);
+  return url.toString();
+}
+
+function ReturnButton({ href, label }: { href: string; label: string }) {
+  return (
+    <a
+      href={href}
+      className="ck-primary-btn"
+      style={{ display: "block", textAlign: "center", marginTop: 16, textDecoration: "none" }}
+    >
+      {label}
+    </a>
+  );
 }
 
 function fmtCountdown(ms: number) {
@@ -48,12 +74,14 @@ function fmtCountdown(ms: number) {
   return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
 }
 
-export default function CheckoutClient({ initial, receiverNumber: initialReceiver, qrImage }: Props) {
+export default function CheckoutClient({ initial, channels }: Props) {
   const [lang, setLang] = useState<Lang>("bn");
   const [step, setStep] = useState<Step>("method");
-  const [selectedMethod, setSelectedMethod] = useState<MfsMethod>(initial.method as MfsMethod);
+  const [selectedMethod, setSelectedMethod] = useState<MfsMethod>(() =>
+    channels[initial.method].receiver ? initial.method : (METHODS.find((m) => channels[m].receiver) ?? initial.method),
+  );
   const [senderNumber, setSenderNumber] = useState(initial.senderNumber || "");
-  const [receiverNumber, setReceiverNumber] = useState(initialReceiver);
+  const [receiverNumber, setReceiverNumber] = useState(channels[initial.method].receiver);
   const [showSupport, setShowSupport] = useState(false);
   const [showQr, setShowQr] = useState(false);
 
@@ -63,7 +91,8 @@ export default function CheckoutClient({ initial, receiverNumber: initialReceive
   const [remaining, setRemaining] = useState(() => new Date(initial.expiresAt).getTime() - Date.now());
   const [clockOffset, setClockOffset] = useState(0);
   const [copied, setCopied] = useState<string | null>(null);
-  const [qrFailed, setQrFailed] = useState(false);
+  const [failedQr, setFailedQr] = useState<string | null>(null);
+  const [expiresAtMs, setExpiresAtMs] = useState(() => new Date(initial.expiresAt).getTime());
 
   const [senderErr, setSenderErr] = useState<string | null>(null);
   const [savingSession, setSavingSession] = useState(false);
@@ -72,10 +101,19 @@ export default function CheckoutClient({ initial, receiverNumber: initialReceive
   const [trxFieldErr, setTrxFieldErr] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
 
-  const expiresAtMs = new Date(initial.expiresAt).getTime();
+  // The server may hand out a different wallet than at page load; only show a QR that matches it.
+  const qrImage = channels[selectedMethod].receiver === receiverNumber ? channels[selectedMethod].qr : null;
   const inFlight = useRef(false);
   const amountText = `${Number(initial.amount)} BDT`;
   const siteName = initial.websiteName || "RFC Pay";
+
+  const applyStatus = useCallback((data: PaymentStatusEvent) => {
+    setStatus(data.status);
+    setTrxId(data.trxId);
+    setPaidAt(data.paidAt);
+    setExpiresAtMs(new Date(data.expiresAt).getTime());
+    setClockOffset(new Date(data.serverTime).getTime() - Date.now());
+  }, []);
 
   const refresh = useCallback(async () => {
     if (inFlight.current) return;
@@ -83,51 +121,68 @@ export default function CheckoutClient({ initial, receiverNumber: initialReceive
     try {
       const res = await fetch(`/api/payments/${initial.id}/status`, { cache: "no-store" });
       if (!res.ok) return;
-      const data = await res.json();
-      setStatus(data.status);
-      setTrxId(data.trxId);
-      setPaidAt(data.paidAt);
-      if (data.serverTime) setClockOffset(new Date(data.serverTime).getTime() - Date.now());
+      applyStatus(await res.json());
     } catch {
       /* ignore transient error */
     } finally {
       inFlight.current = false;
     }
-  }, [initial.id]);
+  }, [initial.id, applyStatus]);
 
+  // Live updates: one server-sent-events connection, no polling. Every (re)connect starts with the current status.
   useEffect(() => {
-    if (status !== "pending") return;
+    if (status === "paid") return; // an expired page stays connected: the admin may still approve it
     const es = new EventSource(`/api/payments/${initial.id}/events`);
     es.addEventListener("status", (ev) => {
       try {
-        const data = JSON.parse((ev as MessageEvent).data) as {
-          status: "pending" | "paid" | "expired";
-          trxId: string | null;
-          paidAt: string | null;
-          serverTime?: string;
-        };
-        setStatus(data.status);
-        setTrxId(data.trxId);
-        setPaidAt(data.paidAt);
-        if (data.serverTime) setClockOffset(new Date(data.serverTime).getTime() - Date.now());
+        applyStatus(JSON.parse((ev as MessageEvent).data) as PaymentStatusEvent);
       } catch {
         /* ignore malformed event */
       }
     });
     return () => es.close();
-  }, [status, initial.id]);
+  }, [status, initial.id, applyStatus]);
+
+  // Phones freeze the page while the customer is in the bKash/Nagad app, so check once on return.
+  useEffect(() => {
+    if (status !== "pending") return;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [status, refresh]);
 
   useEffect(() => {
     if (status !== "pending") return;
+    let lastExpiryCheck = 0;
     const tick = () => {
       const left = expiresAtMs - (Date.now() + clockOffset);
       setRemaining(left);
-      if (left <= 0) refresh();
+      if (left <= 0 && Date.now() - lastExpiryCheck >= EXPIRY_RETRY_MS) {
+        lastExpiryCheck = Date.now();
+        refresh();
+      }
     };
     tick();
     const t = setInterval(tick, 1000);
     return () => clearInterval(t);
   }, [status, expiresAtMs, clockOffset, refresh]);
+
+  // Paid while this page was open: go back to the shop. Not on a reload, or the Back button would loop.
+  const [returnIn, setReturnIn] = useState(RETURN_AFTER_S);
+  const returnLabel = lang === "bn" ? `${siteName}-এ ফিরে যান` : `Return to ${siteName}`;
+  const paidUrl = returnLink(initial, "paid");
+  const autoReturn = status === "paid" && initial.status !== "paid" && !!paidUrl;
+  useEffect(() => {
+    if (!autoReturn) return;
+    if (returnIn <= 0) {
+      window.location.assign(paidUrl!);
+      return;
+    }
+    const t = setTimeout(() => setReturnIn((n) => n - 1), 1000);
+    return () => clearTimeout(t);
+  }, [autoReturn, returnIn, paidUrl]);
 
   async function copy(text: string, key: string) {
     try {
@@ -173,7 +228,7 @@ export default function CheckoutClient({ initial, receiverNumber: initialReceive
         return;
       }
       setSenderNumber(data.payment.senderNumber);
-      if (data.receiverNumber !== undefined) setReceiverNumber(data.receiverNumber || "");
+      setReceiverNumber(data.receiverNumber);
       setSavingSession(false);
       setStep("send_money");
     } catch {
@@ -283,8 +338,9 @@ export default function CheckoutClient({ initial, receiverNumber: initialReceive
             <div className="kv"><span className="k">{lang === "bn" ? "মার্চেন্ট" : "Merchant"}</span><span className="v">{siteName}</span></div>
             <div className="kv"><span className="k">{lang === "bn" ? "পরিমাণ" : "Amount"}</span><span className="v">{amountText}</span></div>
             <div className="kv"><span className="k">TrxID</span><span className="v">{trxId}</span></div>
-            <div className="kv"><span className="k">{lang === "bn" ? "সময়" : "Paid at"}</span><span className="v">{paidAt ? new Date(paidAt).toLocaleString() : "—"}</span></div>
+            <div className="kv"><span className="k">{lang === "bn" ? "সময়" : "Paid at"}</span><span className="v">{paidAt ? new Date(paidAt).toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }) : "—"}</span></div>
           </div>
+          {paidUrl && <ReturnButton href={paidUrl} label={autoReturn && returnIn > 0 ? `${returnLabel} (${returnIn})` : returnLabel} />}
         </div>
       </main>
     );
@@ -309,6 +365,7 @@ export default function CheckoutClient({ initial, receiverNumber: initialReceive
               {lang === "bn" ? "সাপোর্ট নম্বর:" : "Support:"} <b className="mono">{initial.websiteSupportNumber}</b>
             </div>
           )}
+          {initial.returnUrl && <ReturnButton href={returnLink(initial, "expired")!} label={returnLabel} />}
         </div>
       </main>
     );
@@ -442,6 +499,8 @@ export default function CheckoutClient({ initial, receiverNumber: initialReceive
                 <button
                   key={m}
                   type="button"
+                  disabled={!channels[m].receiver}
+                  style={channels[m].receiver ? undefined : { opacity: 0.4, cursor: "not-allowed" }}
                   className={`ck-method-card ${selectedMethod === m ? "selected" : ""}`}
                   onClick={() => setSelectedMethod(m)}
                 >
@@ -454,15 +513,21 @@ export default function CheckoutClient({ initial, receiverNumber: initialReceive
             </div>
 
             <div style={{ marginTop: 22 }}>
-              <button type="button" className="ck-primary-btn" onClick={() => setStep("sender")}>
+              <button
+                type="button"
+                className="ck-primary-btn"
+                disabled={!channels[selectedMethod].receiver}
+                onClick={() => setStep("sender")}
+              >
                 {lang === "bn" ? `${amountText} পেমেন্ট করুন` : `Pay ${amountText}`}
               </button>
             </div>
 
             <div style={{ textAlign: "center", marginTop: 14 }}>
               <a
-                href="#cancel"
+                href={returnLink(initial, "cancelled") ?? "#cancel"}
                 onClick={(e) => {
+                  if (initial.returnUrl) return;
                   e.preventDefault();
                   window.history.back();
                 }}
@@ -616,7 +681,7 @@ export default function CheckoutClient({ initial, receiverNumber: initialReceive
         </div>
       </div>
 
-      {qrImage && !qrFailed && (
+      {qrImage && failedQr !== qrImage && (
         <div style={{ marginTop: 10, textAlign: "center" }}>
           <button
             type="button"
@@ -629,7 +694,7 @@ export default function CheckoutClient({ initial, receiverNumber: initialReceive
           {showQr && (
             <div className="qr-box" style={{ marginTop: 8 }}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={`/qr/${selectedMethod}.png`} alt={`${LABEL[selectedMethod]} QR`} onError={() => setQrFailed(true)} />
+              <img src={qrImage} alt={`${LABEL[selectedMethod]} QR`} onError={() => setFailedQr(qrImage)} />
             </div>
           )}
         </div>

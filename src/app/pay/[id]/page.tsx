@@ -1,10 +1,11 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
-import { qrImageExists, qrImagePath } from "@/lib/payments/config";
+import { qrImageFor } from "@/lib/payments/config";
 import { expireIfDue } from "@/lib/payments/matcher";
+import { MFS_METHODS } from "@/lib/payments/parser";
 import { serializePayment } from "@/lib/payments/serialize";
 import { resolveReceiverNumber } from "@/lib/payments/wallets";
-import CheckoutClient from "./CheckoutClient";
+import CheckoutClient, { type PayChannels } from "./CheckoutClient";
 
 export const dynamic = "force-dynamic";
 
@@ -19,14 +20,15 @@ export default async function PayPage({ params }: { params: Promise<{ id: string
   });
   if (!payment) notFound();
 
-  const receiverNumber =
-    payment.receiverNumber || (await resolveReceiverNumber(payment.method, payment.websiteId));
+  const channels = Object.fromEntries(
+    await Promise.all(
+      MFS_METHODS.map(async (method) => {
+        const locked = method === payment.method ? payment.receiverNumber : null;
+        const receiver = locked || (await resolveReceiverNumber(method, payment.websiteId));
+        return [method, { receiver, qr: receiver ? await qrImageFor(method, receiver) : null }] as const;
+      }),
+    ),
+  ) as PayChannels;
 
-  return (
-    <CheckoutClient
-      initial={serializePayment(payment)}
-      receiverNumber={receiverNumber}
-      qrImage={qrImageExists(payment.method) ? qrImagePath(payment.method) : null}
-    />
-  );
+  return <CheckoutClient initial={serializePayment(payment)} channels={channels} />;
 }

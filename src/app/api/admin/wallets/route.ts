@@ -15,7 +15,7 @@ export async function GET() {
       orderBy: [{ createdAt: "desc" }],
       include: { website: { select: { id: true, name: true } } },
     });
-    return NextResponse.json({ wallets: wallets.map(serializeWallet) }, { headers: { "cache-control": "no-store" } });
+    return NextResponse.json({ wallets: wallets.map((w) => serializeWallet(w)) }, { headers: { "cache-control": "no-store" } });
   } catch (e) {
     return jsonError(e);
   }
@@ -30,6 +30,17 @@ export async function POST(req: Request) {
       if (!site) {
         return NextResponse.json({ error: "Selected website does not exist." }, { status: 404 });
       }
+    }
+
+    // The unique index can't catch this one for shared wallets: Postgres treats NULL websiteIds as distinct.
+    const duplicate = await prisma.mfsWallet.findFirst({
+      where: { websiteId: input.websiteId, method: input.method, number: input.number },
+    });
+    if (duplicate) {
+      return NextResponse.json(
+        { error: "This provider number is already added.", fieldErrors: { number: "Number already exists for this provider." } },
+        { status: 409 },
+      );
     }
 
     try {

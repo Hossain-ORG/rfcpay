@@ -7,12 +7,10 @@ export const SESSION_COOKIE = "mfs_admin_session";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 function getSessionSecret(): string {
-  return (
-    process.env.SESSION_SECRET ||
-    process.env.SMS_HMAC_SECRET ||
-    process.env.ADMIN_PASSWORD ||
-    "dev-fallback-secret"
-  );
+  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
+  // SMS_HMAC_SECRET also lives on the Android phone, so it must never be enough on its own to
+  // forge an admin cookie. Mixing in ADMIN_PASSWORD also logs everyone out when it changes.
+  return `mfs-session:${process.env.ADMIN_PASSWORD ?? ""}:${process.env.SMS_HMAC_SECRET ?? "dev"}`;
 }
 
 async function signValue(secret: string, value: string): Promise<string> {

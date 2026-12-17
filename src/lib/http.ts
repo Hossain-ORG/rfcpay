@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { PaymentError } from "./payments/matcher";
@@ -9,6 +10,9 @@ export function jsonError(error: unknown) {
   }
   if (error instanceof ZodError) {
     return NextResponse.json(zodErrorResponse(error), { status: 400 });
+  }
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+    return NextResponse.json({ error: "Record not found." }, { status: 404 });
   }
   console.error("[api] unexpected error", error);
   return NextResponse.json({ error: "Internal server error" }, { status: 500 });

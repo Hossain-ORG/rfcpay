@@ -19,6 +19,12 @@ enum PaymentStatus {
   EXPIRED
 }
 
+enum WebhookStatus {
+  PENDING
+  DELIVERED
+  FAILED
+}
+
 enum SmsStatus {
   PARSED // valid "money received" SMS from a whitelisted sender, not yet matched
   MATCHED // claimed by a payment (isUsed = true)
@@ -27,16 +33,16 @@ enum SmsStatus {
 }
 
 model Website {
-  id            String      @id @default(cuid())
+  id            String   @id @default(cuid())
   name          String
   domain        String?
   logoUrl       String?
-  supportNumber String?     @db.VarChar(20)
-  apiKey        String      @unique
+  supportNumber String?  @db.VarChar(20)
+  apiKey        String   @unique
   webhookUrl    String?
-  isActive      Boolean     @default(true)
-  createdAt     DateTime    @default(now())
-  updatedAt     DateTime    @updatedAt
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   wallets  MfsWallet[]
   payments Payment[]
@@ -71,6 +77,11 @@ model Payment {
   receiverNumber String?       @db.VarChar(15)
   customerName   String?
   webhookUrl     String?
+  /// Merchant page the customer goes back to after paying / cancelling.
+  returnUrl      String?
+  /// Approved by hand in the admin panel instead of by SMS.
+  manual         Boolean       @default(false)
+  adminNote      String?
   trxId          String?       @unique
   status         PaymentStatus @default(PENDING)
   expiresAt      DateTime
@@ -78,7 +89,8 @@ model Payment {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
-  smsLogs SmsLog[]
+  smsLogs           SmsLog[]
+  webhookDeliveries WebhookDelivery[]
 
   @@index([status, method, amount, senderNumber])
   @@index([websiteId])
@@ -108,6 +120,37 @@ model SmsLog {
   @@index([status])
   @@index([createdAt])
   @@index([matchedPaymentId])
+}
+
+/// Outbox for the merchant webhook. Written in the same transaction that marks a payment PAID.
+model WebhookDelivery {
+  id            String        @id @default(cuid())
+  paymentId     String
+  payment       Payment       @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  url           String
+  payload       String        @db.Text
+  status        WebhookStatus @default(PENDING)
+  attempts      Int           @default(0)
+  nextAttemptAt DateTime      @default(now())
+  lastAttemptAt DateTime?
+  lastError     String?
+  deliveredAt   DateTime?
+  createdAt     DateTime      @default(now())
+
+  @@index([status, nextAttemptAt])
+  @@index([paymentId])
+}
+
+/// QR image of one receiver number. A re-upload gets a new id, so responses can be cached forever.
+model QrImage {
+  id        String        @id @default(cuid())
+  method    PaymentMethod
+  number    String        @db.VarChar(15)
+  mime      String
+  data      Bytes
+  createdAt DateTime      @default(now())
+
+  @@unique([method, number])
 }
 
 /// Every accepted ingest signature is stored once; a second request with the same

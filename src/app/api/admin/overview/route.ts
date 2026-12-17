@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { jsonError } from "@/lib/http";
+import { qrUploadUrl } from "@/lib/payments/config";
+import { BUCKET_FORMAT, DASH_PERIODS, bdDate, periodRange, type DashRow } from "@/lib/payments/dashboard";
 import { expireAllDue } from "@/lib/payments/matcher";
 import { MFS_METHODS } from "@/lib/payments/parser";
 import {
@@ -20,6 +22,8 @@ const querySchema = z.object({
   smsStatus: z.enum(["PARSED", "MATCHED", "UNPARSED", "REJECTED"]).optional(),
   method: z.enum(MFS_METHODS).optional(),
   websiteId: z.string().trim().min(1).max(64).optional(),
+  period: z.enum(DASH_PERIODS).default("month"),
+  date: z.string().max(10).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(60),
 });
 
@@ -39,8 +43,16 @@ export async function GET(req: Request) {
       method: q.method,
     };
 
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
+    const startOfToday = periodRange("day", bdDate())!.from;
+
+    // Dashboard figures are aggregated here: the lists above are filtered and capped at `limit` rows.
+    const range = periodRange(q.period, q.date ?? bdDate().slice(0, { day: 10, month: 7, year: 4, all: 10 }[q.period]));
+    if (!range) return NextResponse.json({ error: "Invalid date for this period." }, { status: 400 });
+    const inRange = range.from ? { createdAt: { gte: range.from, lt: range.to } } : {};
+    const rangeSql =
+      range.from && range.to
+        ? Prisma.sql`WHERE "createdAt" >= CAST(${range.from.toISOString()}::text AS timestamp) AND "createdAt" < CAST(${range.to.toISOString()}::text AS timestamp)`
+        : Prisma.empty;
 
     const [
       payments,
@@ -52,6 +64,11 @@ export async function GET(req: Request) {
       totalPaidAgg,
       todayPaidAgg,
       methodPaidAgg,
+      dashRows,
+      dashSms,
+      recentPayments,
+      recentSms,
+      qrImages,
     ] = await Promise.all([
       prisma.payment.findMany({
         where: paymentWhere,
@@ -82,7 +99,27 @@ export async function GET(req: Request) {
         _sum: { amount: true },
         _count: { _all: true },
       }),
+      prisma.$queryRaw<DashRow[]>`
+        SELECT to_char("createdAt" + interval '6 hours', ${BUCKET_FORMAT[q.period]}::text) AS bucket,
+               lower(status::text) AS status,
+               method::text AS method,
+               count(*)::int AS count,
+               sum(amount)::float8 AS amount
+        FROM "Payment" ${rangeSql}
+        GROUP BY 1, 2, 3
+        ORDER BY 1`,
+      prisma.smsLog.groupBy({ by: ["status"], where: inRange, _count: { _all: true } }),
+      prisma.payment.findMany({
+        where: inRange,
+        orderBy: { createdAt: "desc" },
+        take: 5,
+        include: { website: { select: { id: true, name: true, domain: true, logoUrl: true, supportNumber: true } } },
+      }),
+      prisma.smsLog.findMany({ where: inRange, orderBy: { createdAt: "desc" }, take: 5 }),
+      prisma.qrImage.findMany({ select: { id: true, method: true, number: true } }),
     ]);
+
+    const qrIds = new Map(qrImages.map((q) => [`${q.method}:${q.number}`, q.id]));
 
     const methodBreakdown = {
       bkash: { amount: "0.00", count: 0 },
@@ -101,7 +138,10 @@ export async function GET(req: Request) {
         payments: payments.map(serializePayment),
         smsLogs: smsLogs.map(serializeSmsLog),
         websites: websites.map(serializeWebsite),
-        wallets: wallets.map(serializeWallet),
+        wallets: wallets.map((w) => {
+          const qrId = qrIds.get(`${w.method}:${w.number}`);
+          return serializeWallet(w, qrId ? qrUploadUrl(qrId) : null);
+        }),
         counts: Object.fromEntries(counts.map((c) => [c.status, c._count._all])),
         smsCounts: Object.fromEntries(smsCounts.map((c) => [c.status, c._count._all])),
         stats: {
@@ -110,6 +150,13 @@ export async function GET(req: Request) {
           todayPaidVolume: (todayPaidAgg._sum.amount ?? 0).toFixed(2),
           todayPaidCount: todayPaidAgg._count._all,
           methodBreakdown,
+        },
+        dashboard: {
+          period: q.period,
+          rows: dashRows,
+          smsCounts: Object.fromEntries(dashSms.map((c) => [c.status, c._count._all])),
+          recentPayments: recentPayments.map(serializePayment),
+          recentSms: recentSms.map(serializeSmsLog),
         },
       },
       { headers: { "cache-control": "no-store" } },

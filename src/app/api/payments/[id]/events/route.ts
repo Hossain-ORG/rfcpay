@@ -1,84 +1,51 @@
+import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { onPaymentUpdate } from "@/lib/realtime/bus";
+import { jsonError } from "@/lib/http";
+import { expireIfDue } from "@/lib/payments/matcher";
+import { paymentIdParamSchema } from "@/lib/payments/validation";
+import { onPaymentUpdate, type PaymentStatusEvent } from "@/lib/realtime/bus";
+import { sseResponse } from "@/lib/realtime/sse";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(
-  req: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
-  const { id } = await params;
-  const encoder = new TextEncoder();
-  let cleanup = () => {};
+async function readStatus(id: string): Promise<PaymentStatusEvent | null> {
+  await expireIfDue(id);
+  const p = await prisma.payment.findUnique({ where: { id } });
+  if (!p) return null;
+  return {
+    status: p.status.toLowerCase() as PaymentStatusEvent["status"],
+    trxId: p.trxId,
+    paidAt: p.paidAt?.toISOString() ?? null,
+    expiresAt: p.expiresAt.toISOString(),
+    serverTime: new Date().toISOString(),
+  };
+}
 
-  const stream = new ReadableStream({
-    async start(controller) {
-      const send = (event: string, data: unknown) => {
-        try {
-          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
-        } catch {
-          /* stream closed */
-        }
-      };
+export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  try {
+    const id = paymentIdParamSchema.parse((await ctx.params).id);
+    // A 404 also tells EventSource to stop reconnecting.
+    if (!(await prisma.payment.findUnique({ where: { id }, select: { id: true } }))) {
+      return NextResponse.json({ error: "Payment not found" }, { status: 404 });
+    }
 
-      // Send initial snapshot once on connect
-      try {
-        const payment = await prisma.payment.findUnique({ where: { id } });
-        if (payment) {
-          let current = payment;
-          if (current.status === "PENDING" && current.expiresAt <= new Date()) {
-            current = await prisma.payment.update({
-              where: { id: current.id },
-              data: { status: "EXPIRED" },
-            });
-          }
-          send("status", {
-            status: current.status.toLowerCase() as "pending" | "paid" | "expired",
-            trxId: current.trxId ?? null,
-            paidAt: current.paidAt?.toISOString() ?? null,
-            serverTime: new Date().toISOString(),
-          });
-        }
-      } catch {
-        /* ignore transient DB read */
-      }
-
-      const unsub = onPaymentUpdate(id, (payload) => {
+    return sseResponse(req, (send) => {
+      // Subscribe BEFORE reading the snapshot: a payment confirmed in between would otherwise be missed.
+      let live = false;
+      const unsubscribe = onPaymentUpdate(id, (payload) => {
+        live = true;
         send("status", payload);
       });
-
-      const keepalive = setInterval(() => {
-        try {
-          controller.enqueue(encoder.encode(`: keepalive ${Date.now()}\n\n`));
-        } catch {
-          /* stream closed */
-        }
-      }, 25_000);
-
-      cleanup = () => {
-        clearInterval(keepalive);
-        unsub();
-        try {
-          controller.close();
-        } catch {
-          /* already closed */
-        }
-      };
-
-      req.signal.addEventListener("abort", cleanup, { once: true });
-    },
-    cancel() {
-      cleanup();
-    },
-  });
-
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-      "X-Accel-Buffering": "no",
-    },
-  });
+      readStatus(id)
+        .then((snapshot) => {
+          // A live event is newer than the snapshot; never send the older state after it.
+          if (snapshot && !live) send("status", snapshot);
+        })
+        .catch((e) => console.error("[events] snapshot failed", e));
+      return unsubscribe;
+    });
+  } catch (e) {
+    return jsonError(e);
+  }
 }
