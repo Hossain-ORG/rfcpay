@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { QrCode, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { ConfirmModal } from "@/components/ui/app-modal";
 import type { WalletDTO } from "@/lib/payments/serialize";
 
 /** QR image of one wallet: click to upload or replace. The list refreshes through the live admin event. */
@@ -10,6 +11,7 @@ export function WalletQrCell({ wallet, lang, onChanged }: { wallet: WalletDTO; l
   const t = (bn: string, en: string) => (lang === "bn" ? bn : en);
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
 
   async function send(method: "PUT" | "DELETE", file?: File) {
     if (file && file.size > 1024 * 1024) {
@@ -65,13 +67,29 @@ export function WalletQrCell({ wallet, lang, onChanged }: { wallet: WalletDTO; l
         <button
           type="button"
           disabled={busy}
-          onClick={() => void send("DELETE")}
+          onClick={() => setConfirming(true)}
           className="p-1 text-red-500 hover:text-red-400 disabled:opacity-50"
           aria-label={t("QR মুছুন", "Remove QR")}
         >
           <Trash2 className="h-3.5 w-3.5" />
         </button>
       )}
+      <ConfirmModal
+        open={confirming}
+        onOpenChange={setConfirming}
+        title={t("QR কোড মুছে ফেলবেন?", "Delete QR code?")}
+        description={t(
+          `${wallet.number} নম্বরের QR কোড স্থায়ীভাবে মুছে যাবে, চেকআউট পেজেও আর দেখাবে না। নম্বরটি থাকবে।`,
+          `The QR code of ${wallet.number} is removed for good and no longer shows at checkout. The number itself stays.`,
+        )}
+        cancelLabel={t("বাতিল", "Cancel")}
+        confirmLabel={t("হ্যাঁ, মুছুন", "Yes, Delete")}
+        loading={busy}
+        onConfirm={async () => {
+          await send("DELETE");
+          setConfirming(false);
+        }}
+      />
     </div>
   );
 }

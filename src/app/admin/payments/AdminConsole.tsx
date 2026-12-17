@@ -2116,6 +2116,7 @@ export default function AdminConsole({
               <AppModal
                 open={docsModalOpen}
                 onOpenChange={setDocsModalOpen}
+                maxWidthClass="max-w-3xl"
                 title={lang === "bn" ? "মেইন ওয়েবসাইট ইন্টিগ্রেশন" : "Main Website Integration"}
                 description={
                   lang === "bn" ? (
