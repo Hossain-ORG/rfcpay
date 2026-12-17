@@ -22,7 +22,7 @@ interface AppModalProps {
   maxWidthClass?: string;
 }
 
-/** Common reusable modal wrapper built on shadcn Dialog. */
+/** Common reusable modal wrapper built on shadcn Dialog. Only the body scrolls; header and footer stay in view. */
 export function AppModal({
   open,
   onOpenChange,
@@ -34,16 +34,16 @@ export function AppModal({
 }: AppModalProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={cn("max-h-[90vh] overflow-y-auto p-0", maxWidthClass)}>
-        <DialogHeader className="border-b px-6 py-4">
+      <DialogContent className={cn("flex max-h-[90dvh] flex-col gap-0 overflow-hidden p-0", maxWidthClass)}>
+        <DialogHeader className="shrink-0 border-b py-4 pl-6 pr-12">
           <DialogTitle className="text-base font-bold">{title}</DialogTitle>
           {description && <DialogDescription className="mt-1">{description}</DialogDescription>}
         </DialogHeader>
 
-        <div className="px-6 py-4">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">{children}</div>
 
         {footer && (
-          <DialogFooter className="border-t bg-muted/20 px-6 py-3.5">
+          <DialogFooter className="shrink-0 border-t bg-muted/20 px-6 py-3.5">
             {footer}
           </DialogFooter>
         )}

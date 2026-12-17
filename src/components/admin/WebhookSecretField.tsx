@@ -44,7 +44,7 @@ export function WebhookSecretField({
 
   return (
     <div className="space-y-1.5">
-      <Label>{t("ওয়েবহুক সিক্রেট", "Webhook Secret")}</Label>
+      <Label>WEBHOOK_SECRET</Label>
       <div className="flex items-center gap-2">
         <code className="font-digits flex h-10 min-w-0 flex-1 items-center rounded-xl border border-input bg-muted/40 px-3 text-xs text-muted-foreground">
           <span className="truncate">

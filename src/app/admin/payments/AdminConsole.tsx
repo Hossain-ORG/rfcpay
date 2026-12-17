@@ -43,11 +43,11 @@ import { BrandSettingsCard } from "@/components/admin/BrandSettingsCard";
 import { PaymentDetailsModal } from "@/components/admin/PaymentDetailsModal";
 import { PaymentSite } from "@/components/admin/PaymentSite";
 import { SearchInput } from "@/components/admin/SearchInput";
+import { SiteKeysModal } from "@/components/admin/SiteKeysModal";
 import { SmsDetailsModal } from "@/components/admin/SmsDetailsModal";
 import { SupportContactsField, contactProblem } from "@/components/admin/SupportContactsField";
 import { TestOrderButton } from "@/components/admin/TestOrderButton";
 import { WalletQrCell } from "@/components/admin/WalletQrCell";
-import { WebhookSecretField } from "@/components/admin/WebhookSecretField";
 import { SectionScaffold, StatGlowGrid, type StatCardItem } from "@/components/admin/SectionScaffold";
 import { fmtDigits } from "@/lib/utils";
 import { AppModal, ConfirmModal } from "@/components/ui/app-modal";
@@ -357,6 +357,7 @@ export default function AdminConsole({
   const [siteModalOpen, setSiteModalOpen] = useState(false);
   /** Set while the API key dialog edits an existing website instead of adding one. */
   const [editingSite, setEditingSite] = useState<WebsiteDTO | null>(null);
+  const [keysSite, setKeysSite] = useState<WebsiteDTO | null>(null);
   const [docsModalOpen, setDocsModalOpen] = useState(false);
   const [walletModalOpen, setWalletModalOpen] = useState(false);
   const [editingWallet, setEditingWallet] = useState<WalletDTO | null>(null);
@@ -778,6 +779,7 @@ export default function AdminConsole({
     const d = r.data as { error?: string; fieldErrors?: Record<string, string>; website?: WebsiteDTO };
     if ((r.httpStatus === 201 || r.httpStatus === 200) && d?.website) {
       setSiteModalOpen(false);
+      if (!editing) setKeysSite(d.website); // the next step is copying the key into the website
       const { name } = d.website;
       toast.success(
         editing
@@ -1909,17 +1911,16 @@ export default function AdminConsole({
                     <TableRow>
                       <TableHead>{lang === "bn" ? "ব্র্যান্ড / ওয়েবসাইট" : "Brand / Website"}</TableHead>
                       <TableHead>{lang === "bn" ? "সাপোর্ট" : "Support"}</TableHead>
-                      <TableHead>{lang === "bn" ? "API Key" : "API Key (x-api-key)"}</TableHead>
                       <TableHead>{lang === "bn" ? "অর্ডার" : "Orders"}</TableHead>
                       <TableHead>{lang === "bn" ? "অবস্থা" : "Status"}</TableHead>
                       <TableHead className="text-right">{lang === "bn" ? "অ্যাকশন" : "Action"}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {initialLoading && <TableSkeletonRows columns={["siteWithSub", "text", "long", "short", "badge", "icon"]} />}
+                    {initialLoading && <TableSkeletonRows columns={["siteWithSub", "text", "short", "badge", "icons"]} />}
                     {!initialLoading && pagedWebsites.length === 0 && (
                       <TableRow>
-                        <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                        <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
                           {lang === "bn" ? "এখনো কোনো API Key তৈরি করা হয়নি।" : "No API keys generated yet."}
                         </TableCell>
                       </TableRow>
@@ -1952,19 +1953,6 @@ export default function AdminConsole({
                             </span>
                           )}
                         </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-1.5">
-                            <code className="font-digits rounded bg-muted px-2 py-0.5 text-xs">{w.apiKey.slice(0, 16)}…</code>
-                            <button
-                              type="button"
-                              onClick={() => copyText(w.apiKey, w.id)}
-                              className="p-1 text-muted-foreground transition-colors hover:text-foreground"
-                              title={lang === "bn" ? "কপি করুন" : "Copy"}
-                            >
-                              {copiedId === w.id ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4" />}
-                            </button>
-                          </div>
-                        </TableCell>
                         <TableCell className="font-digits text-sm text-muted-foreground">{fmtDigits(w.paymentsCount, lang)}</TableCell>
                         <TableCell>
                           <button type="button" onClick={() => toggleWebsite(w)} className="cursor-pointer">
@@ -1975,6 +1963,15 @@ export default function AdminConsole({
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setKeysSite(w)}
+                              className="inline-flex items-center justify-center p-1 text-amber-500 transition-colors hover:text-amber-400"
+                              aria-label={lang === "bn" ? "API Key ও সিক্রেট" : "API key and secret"}
+                              title={lang === "bn" ? "API Key ও সিক্রেট" : "API key and secret"}
+                            >
+                              <KeyRound className="h-4 w-4" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => openSiteModal(w)}
@@ -2000,6 +1997,18 @@ export default function AdminConsole({
                   </TableBody>
                 </Table>
               </SectionScaffold>
+
+              <SiteKeysModal
+                website={keysSite}
+                lang={lang}
+                copiedId={copiedId}
+                onCopy={(text, id) => void copyText(text, id)}
+                onClose={() => setKeysSite(null)}
+                onSecretChanged={(webhookSecret) => {
+                  setKeysSite((w) => w && { ...w, webhookSecret });
+                  load();
+                }}
+              />
 
               {/* Modal: generate an API key, or edit its website */}
               <AppModal
@@ -2093,22 +2102,18 @@ export default function AdminConsole({
                         setSiteForm({ ...siteForm, webhookUrl: e.target.value });
                         if (siteErrors.webhookUrl) setSiteErrors({ ...siteErrors, webhookUrl: "" });
                       }}
-                      placeholder="https://mystore.com/api/payment-webhook"
+                      placeholder="https://mystore.com/api/rfcpay/webhook"
                     />
-                    {siteErrors.webhookUrl && <p className="field-error">{siteErrors.webhookUrl}</p>}
+                    {siteErrors.webhookUrl ? (
+                      <p className="field-error">{siteErrors.webhookUrl}</p>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        {lang === "bn"
+                          ? "আপনার ওয়েবসাইটের যে ঠিকানায় পেমেন্টের খবর যাবে। ঠিকানাটি আপনার ওয়েবসাইটের কোডে তৈরি করতে হয়।"
+                          : "The address in your website that receives payment notices. It has to exist in your website's code."}
+                      </p>
+                    )}
                   </div>
-                  {editingSite && (
-                    <WebhookSecretField
-                      website={editingSite}
-                      lang={lang}
-                      copied={copiedId === `secret-${editingSite.id}`}
-                      onCopy={(secret) => void copyText(secret, `secret-${editingSite.id}`)}
-                      onChanged={(webhookSecret) => {
-                        setEditingSite({ ...editingSite, webhookSecret });
-                        load();
-                      }}
-                    />
-                  )}
                 </form>
               </AppModal>
 

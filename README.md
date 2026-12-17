@@ -92,7 +92,7 @@ should only retry on network errors / 5xx (the same signed request may be re-sen
 - Admin pages/APIs use a signed session cookie, or HTTP Basic auth for scripts (`rfcpayadmin` / `ADMIN_PASSWORD`).
   10 wrong passwords block that IP for 15 minutes.
 - Optional `webhookUrl` receives `payment.paid`, signed with the same `x-timestamp` / `x-signature` headers as SMS ingest, using the
-  website's own webhook secret (**Admin → API Keys & Brands → edit → Webhook Secret**; sample code is in the integration
+  website's own webhook secret (**Admin → API Keys & Brands → key icon → WEBHOOK_SECRET**; sample code is in the integration
   guide there). Websites added before secrets were separate use `WEBHOOK_SECRET` until you give them their own.
   Tried up to 7 times over ~7 hours (stored in the database; history and "Send again" are in Admin → Payments), so handle the same `paymentId` twice safely, and **always compare `amount`
   with your order total**.
