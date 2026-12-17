@@ -1,7 +1,7 @@
 # MFS Send Money Payments (bKash · Nagad · Rocket)
 
 Personal payment automation for **Send Money** payments to your personal MFS numbers.
-Next.js 15 (App Router, TypeScript) + PostgreSQL + Prisma + zod.
+Next.js 16 (App Router, TypeScript) + PostgreSQL + Prisma + zod.
 
 ```
 Customer ──► /api/payments/create ──► /pay/[id] (QR, number, countdown, live SSE stream)
@@ -20,13 +20,18 @@ docker compose up -d          # Postgres on localhost:5433 (or use your own DATA
 npm install
 npx prisma migrate deploy
 npm run dev                   # http://localhost:3000/admin/payments  (user: rfcpayadmin / ADMIN_PASSWORD)
-npm test                      # parser unit tests
+npm test                      # unit tests + SMS matching and webhooks on a throwaway Postgres (no Docker needed)
 ```
 
 Upload QR images in **Admin → Wallets**. Then create an API key in **Admin → API Keys & Brands**.
 
 Live test server: https://rfcpay.onrender.com (set `APP_URL` to this address in Render → Environment, because checkout
 links are built from it). `/` opens the dashboard, or the login page when signed out.
+
+**Migrations:** on Render, `npm run build` ends with `prisma migrate deploy` (`scripts/migrate-on-deploy.mjs`). If it fails,
+the deploy fails and the old version keeps running. Use `npm install && npm run build` as the build command and make
+`DATABASE_URL` available to the build. On any other host run `npm run db:deploy` before starting a new version, or set
+`MIGRATE_ON_BUILD=true` for the build. A build on your own computer never migrates.
 
 Run it as **one long-lived Node process** (VPS + `npm run build && npm start`). Live updates and rate limits
 live in process memory, so serverless hosts (Vercel) or several instances would miss events. Behind nginx,
@@ -42,10 +47,11 @@ pass `X-Forwarded-For` and keep `proxy_buffering off` for the `/events` routes.
 | `POST /api/payments/verify` | `{ paymentId, trxId, senderNumber? }` quick verify. Error `code`s: `TRX_NOT_FOUND` (retryable), `TRX_ALREADY_USED`, `AMOUNT_MISMATCH`, `METHOD_MISMATCH`, `SENDER_MISMATCH`, `PAYMENT_EXPIRED`, `ALREADY_PAID`, `TRX_TOO_OLD` (SMS over 24h older than the order), `RATE_LIMITED` (15/min) |
 | `GET /api/admin/payments/[id]` · `POST …/approve` · `POST …/webhook` | Admin: details, manual approval `{ trxId, note? }`, resend webhook |
 | `POST /api/admin/payments` | Admin: open a test order `{ method, amount, senderNumber }` (**Payments → Test order**). No webhook is sent. |
-| `GET/PUT /api/admin/settings/brand` · `PUT/DELETE /api/admin/settings/logo` | Admin: name, logo and support contacts (phone, WhatsApp, Telegram) on the checkout page. A website's own name, logo and number win. |
+| `GET/PUT /api/admin/settings/brand` · `PUT/DELETE /api/admin/settings/logo` | Admin: name, logo and support contacts (phone, WhatsApp, Telegram, email, Messenger) on the checkout page. A website's own name, logo and support contacts (added with its API key) win: if it has any contact, only those are shown. |
+| `GET/POST /api/admin/websites` · `PATCH/DELETE …/[id]` · `POST …/[id]/secret` | Admin: API keys. `PATCH` changes only the fields you send (`""` clears one); `secret` makes a new webhook secret and the old one stops working at once. |
 | `PUT/DELETE /api/admin/wallets/[id]/qr` | Admin: upload (raw PNG/JPG/WebP, max 1 MB) or remove a QR image |
 | `POST /api/sms/ingest` | Android app → server. Signed. Body `{ rawMessage, senderId, receivedAt, deviceId }` |
-| `GET /api/admin/overview` · `GET/PUT /api/admin/settings` · `POST /api/admin/simulate-sms` | Admin console data, runtime MFS number & TTL settings, and signed SMS simulator (basic-auth protected) |
+| `GET /api/admin/overview` · `GET/PUT /api/admin/settings` · `POST /api/admin/simulate-sms` | Admin console data (lists: `q`, `page`, `smsQ`, `smsPage`, `limit`), runtime MFS number & TTL settings, and signed SMS simulator (basic-auth protected) |
 
 ### Ingest signing (for the Android app)
 
@@ -85,7 +91,9 @@ should only retry on network errors / 5xx (the same signed request may be re-sen
   transaction rolls back — one SMS can never pay two orders and one order can never consume two SMS.
 - Admin pages/APIs use a signed session cookie, or HTTP Basic auth for scripts (`rfcpayadmin` / `ADMIN_PASSWORD`).
   10 wrong passwords block that IP for 15 minutes.
-- Optional `webhookUrl` receives `payment.paid` (signed with `WEBHOOK_SECRET`, same header scheme).
+- Optional `webhookUrl` receives `payment.paid`, signed with the same `x-timestamp` / `x-signature` headers as SMS ingest, using the
+  website's own webhook secret (**Admin → API Keys & Brands → edit → Webhook Secret**; sample code is in the integration
+  guide there). Websites added before secrets were separate use `WEBHOOK_SECRET` until you give them their own.
   Tried up to 7 times over ~7 hours (stored in the database; history and "Send again" are in Admin → Payments), so handle the same `paymentId` twice safely, and **always compare `amount`
   with your order total**.
 

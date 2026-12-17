@@ -16,7 +16,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     const p = await prisma.payment.findUnique({
       where: { id },
       include: {
-        website: { select: { id: true, name: true, domain: true, logoUrl: true, supportNumber: true } },
+        website: { select: { id: true, name: true, domain: true, logoUrl: true } },
         webhookDeliveries: { orderBy: { createdAt: "desc" }, take: 20 },
       },
     });

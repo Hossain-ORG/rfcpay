@@ -1,7 +1,8 @@
 import type { MfsWallet, Payment, SmsLog, WebhookDelivery, Website } from "@prisma/client";
+import { readSupportContacts } from "./validation";
 
 export type PaymentWithWebsite = Payment & {
-  website?: Pick<Website, "id" | "name" | "domain" | "logoUrl" | "supportNumber"> | null;
+  website?: Pick<Website, "id" | "name" | "domain" | "logoUrl"> | null;
 };
 
 export function serializePayment(p: PaymentWithWebsite) {
@@ -11,7 +12,6 @@ export function serializePayment(p: PaymentWithWebsite) {
     websiteName: p.website?.name ?? null,
     websiteDomain: p.website?.domain ?? null,
     websiteLogoUrl: p.website?.logoUrl ?? null,
-    websiteSupportNumber: p.website?.supportNumber ?? null,
     orderId: p.orderId,
     amount: p.amount.toFixed(2),
     method: p.method,
@@ -55,9 +55,11 @@ export function serializeWebsite(
     name: w.name,
     domain: w.domain,
     logoUrl: w.logoUrl,
-    supportNumber: w.supportNumber,
+    supportContacts: readSupportContacts(w.supportContacts),
     apiKey: w.apiKey,
     webhookUrl: w.webhookUrl,
+    /** Admin only. Null = signed with the shared WEBHOOK_SECRET. */
+    webhookSecret: w.webhookSecret,
     isActive: w.isActive,
     paymentsCount: w._count?.payments ?? 0,
     walletsCount: w._count?.wallets ?? 0,

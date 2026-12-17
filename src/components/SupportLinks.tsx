@@ -1,5 +1,5 @@
-import { Phone } from "lucide-react";
-import type { CheckoutBrand } from "@/lib/payments/brand";
+import { Mail, MessageCircle, Phone } from "lucide-react";
+import type { SupportContact, SupportType } from "@/lib/payments/validation";
 
 // Logos from simpleicons.org (CC0).
 const WHATSAPP =
@@ -13,39 +13,56 @@ const Icon = ({ d, color }: { d: string; color: string }) => (
   </svg>
 );
 
+export const CONTACT_LABEL: Record<SupportType, { bn: string; en: string }> = {
+  phone: { bn: "ফোন", en: "Phone" },
+  whatsapp: { bn: "WhatsApp", en: "WhatsApp" },
+  telegram: { bn: "Telegram", en: "Telegram" },
+  email: { bn: "ইমেইল", en: "Email" },
+  messenger: { bn: "Messenger", en: "Messenger" },
+};
+
+export function ContactIcon({ type }: { type: SupportType }) {
+  if (type === "phone") return <Phone size={16} color="#0a7cff" />;
+  if (type === "email") return <Mail size={16} color="#ea4335" />;
+  if (type === "messenger") return <MessageCircle size={16} color="#0084ff" />;
+  return <Icon d={type === "whatsapp" ? WHATSAPP : TELEGRAM} color={type === "whatsapp" ? "#25D366" : "#26A5E4"} />;
+}
+
 /** 01XXXXXXXXX → 8801XXXXXXXXX, +44… → 44… */
 const international = (n: string) => (n.startsWith("0") ? `88${n}` : n.replace(/^\+/, ""));
 
-/** The support contacts filled in under Admin → Settings. Renders nothing when there are none. */
-export function SupportLinks({ brand, lang }: { brand: CheckoutBrand; lang: "bn" | "en" }) {
-  const { phone, whatsapp, telegram } = brand;
-  if (!phone && !whatsapp && !telegram) return null;
-  const telegramIsNumber = /^\+?\d/.test(telegram);
+function contactHref({ type, value }: SupportContact): string {
+  switch (type) {
+    case "phone":
+      return `tel:${value}`;
+    case "email":
+      return `mailto:${value}`;
+    case "whatsapp":
+      return `https://wa.me/${international(value)}`;
+    case "telegram":
+      return `https://t.me/${/^\+?\d/.test(value) ? `+${international(value)}` : value}`;
+    case "messenger":
+      return `https://m.me/${value}`;
+  }
+}
+
+/** Support contacts on the checkout page. Renders nothing when there are none. */
+export function SupportLinks({ contacts, lang }: { contacts: SupportContact[]; lang: "bn" | "en" }) {
+  if (contacts.length === 0) return null;
   return (
     <div className="ck-support">
       <span>{lang === "bn" ? "সাহায্য লাগবে?" : "Need help?"}</span>
-      {phone && (
-        <a href={`tel:${phone}`}>
-          <Phone size={16} color="#0a7cff" />
-          {phone}
-        </a>
-      )}
-      {whatsapp && (
-        <a href={`https://wa.me/${international(whatsapp)}`} target="_blank" rel="noreferrer">
-          <Icon d={WHATSAPP} color="#25D366" />
-          WhatsApp
-        </a>
-      )}
-      {telegram && (
-        <a
-          href={`https://t.me/${telegramIsNumber ? `+${international(telegram)}` : telegram}`}
-          target="_blank"
-          rel="noreferrer"
-        >
-          <Icon d={TELEGRAM} color="#26A5E4" />
-          Telegram
-        </a>
-      )}
+      {contacts.map((c) => {
+        const web = c.type !== "phone" && c.type !== "email";
+        // Chat apps show their name; with two of the same kind only the value tells them apart.
+        const showValue = !web || contacts.filter((o) => o.type === c.type).length > 1;
+        return (
+          <a key={`${c.type}:${c.value}`} href={contactHref(c)} title={c.value} {...(web ? { target: "_blank", rel: "noreferrer" } : {})}>
+            <ContactIcon type={c.type} />
+            {showValue ? c.value : CONTACT_LABEL[c.type][lang]}
+          </a>
+        );
+      })}
     </div>
   );
 }

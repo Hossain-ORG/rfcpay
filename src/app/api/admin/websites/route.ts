@@ -1,9 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { jsonError, readJson } from "@/lib/http";
 import { serializeWebsite } from "@/lib/payments/serialize";
 import { createWebsiteSchema } from "@/lib/payments/validation";
+import { newWebhookSecret } from "@/lib/payments/webhook";
 import { emitAdminUpdate } from "@/lib/realtime/bus";
 
 export const runtime = "nodejs";
@@ -31,8 +33,9 @@ export async function POST(req: Request) {
         name: input.name,
         domain: input.domain,
         logoUrl: input.logoUrl,
-        supportNumber: input.supportNumber,
+        supportContacts: input.supportContacts as unknown as Prisma.InputJsonValue,
         webhookUrl: input.webhookUrl,
+        webhookSecret: newWebhookSecret(),
         apiKey,
       },
       include: { _count: { select: { payments: true, wallets: true } } },

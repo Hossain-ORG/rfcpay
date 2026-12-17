@@ -24,7 +24,7 @@ export default async function PayPage({
   await expireIfDue(id);
   const payment = await prisma.payment.findUnique({
     where: { id },
-    include: { website: { select: { id: true, name: true, domain: true, logoUrl: true, supportNumber: true } } },
+    include: { website: { select: { id: true, name: true, domain: true, logoUrl: true, supportContacts: true } } },
   });
   if (!payment) notFound();
 

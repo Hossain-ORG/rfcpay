@@ -8,7 +8,7 @@ const basicAuthGuard = new LoginGuard();
  * Protects `/admin/*` and `/api/admin/*` using signed HTTP-only session cookies
  * (via `/admin/login`), with HTTP Basic auth fallback for API/CLI tools.
  */
-export async function middleware(req: NextRequest) {
+export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const password = process.env.ADMIN_PASSWORD;
 

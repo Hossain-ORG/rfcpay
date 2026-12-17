@@ -102,6 +102,8 @@ html:has(.ck-dark) { --sb-page: #0a0f1c; }
 ::-webkit-scrollbar-button { display: none; }
 /* Browsers take the page scrollbar from <body> when it matches a rule above. */
 html::-webkit-scrollbar-track, body::-webkit-scrollbar-track { background: var(--sb-page); }
+/* An open dialog hides the scrollbar and leaves its strip empty; without this it shows the light page colour. */
+html.dark { background: var(--sb-page); }
 /* Firefox. Not for the others: these properties would switch off the rules above. */
 @supports not selector(::-webkit-scrollbar) {
   * { scrollbar-width: thin; scrollbar-color: var(--sb-thumb) transparent; }

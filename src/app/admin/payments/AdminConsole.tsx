@@ -36,14 +36,18 @@ import {
   User,
   Wallet,
 } from "lucide-react";
+import { CONTACT_LABEL, ContactIcon } from "@/components/SupportLinks";
 import { ProviderLogo, ProviderPill } from "@/components/ProviderLogo";
 import { DashboardDatePicker, type DashPeriod } from "@/components/admin/DashboardDatePicker";
 import { BrandSettingsCard } from "@/components/admin/BrandSettingsCard";
 import { PaymentDetailsModal } from "@/components/admin/PaymentDetailsModal";
 import { PaymentSite } from "@/components/admin/PaymentSite";
+import { SearchInput } from "@/components/admin/SearchInput";
 import { SmsDetailsModal } from "@/components/admin/SmsDetailsModal";
+import { SupportContactsField, contactProblem } from "@/components/admin/SupportContactsField";
 import { TestOrderButton } from "@/components/admin/TestOrderButton";
 import { WalletQrCell } from "@/components/admin/WalletQrCell";
+import { WebhookSecretField } from "@/components/admin/WebhookSecretField";
 import { SectionScaffold, StatGlowGrid, type StatCardItem } from "@/components/admin/SectionScaffold";
 import { fmtDigits } from "@/lib/utils";
 import { AppModal, ConfirmModal } from "@/components/ui/app-modal";
@@ -74,7 +78,9 @@ import {
   createWalletSchema,
   createWebsiteSchema,
   extractFieldErrors,
+  type SupportContact,
   updateSettingsSchema,
+  updateWebsiteSchema,
 } from "@/lib/payments/validation";
 
 type Method = "bkash" | "nagad" | "rocket";
@@ -82,6 +88,11 @@ export type AdminTab = "dashboard" | "websites" | "wallets" | "transactions" | "
 type Tab = AdminTab;
 
 const PAGE_SIZE = 10;
+/** Rows of one page. Shows the last page when the list got shorter than the page the admin was on. */
+function pageSlice<T>(rows: T[], page: number): T[] {
+  const current = Math.min(page, Math.max(1, Math.ceil(rows.length / PAGE_SIZE)));
+  return rows.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
+}
 const METHODS: Method[] = ["bkash", "nagad", "rocket"];
 const LABEL: Record<Method, string> = { bkash: "bKash", nagad: "Nagad", rocket: "Rocket" };
 const LABEL_BN: Record<Method, string> = { bkash: "বিকাশ", nagad: "নগদ", rocket: "রকেট" };
@@ -163,7 +174,28 @@ Body:
   "returnUrl": "https://your-site.com/orders/ORD-1001",
   "theme": "dark",
   "lang": "bn"
-}`;
+}
+
+────────────────────────────────────
+Webhook (Node.js): check every call
+
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+// rawBody = the request body exactly as received
+const expected = createHmac("sha256", WEBHOOK_SECRET)
+  .update(req.headers["x-timestamp"] + "." + rawBody)
+  .digest();
+const got = Buffer.from(req.headers["x-signature"] ?? "", "hex");
+const age = Math.abs(Date.now() / 1000 - Number(req.headers["x-timestamp"]));
+
+if (got.length !== 32 || !timingSafeEqual(got, expected) || !(age < 300)) {
+  return res.status(401).end();
+}
+const { orderId, amount } = JSON.parse(rawBody);
+// Compare amount with your order total, then mark the order paid.
+// The same order can arrive twice. Answer with status 200.`;
+
+const EMPTY_SITE = { name: "", domain: "", logoUrl: "", supportContacts: [] as SupportContact[], webhookUrl: "" };
 
 const ROUTE_FOR: Record<Tab, string> = {
   dashboard: "/admin/dashboard",
@@ -323,6 +355,8 @@ export default function AdminConsole({
 
   // ── modals ──
   const [siteModalOpen, setSiteModalOpen] = useState(false);
+  /** Set while the API key dialog edits an existing website instead of adding one. */
+  const [editingSite, setEditingSite] = useState<WebsiteDTO | null>(null);
   const [docsModalOpen, setDocsModalOpen] = useState(false);
   const [walletModalOpen, setWalletModalOpen] = useState(false);
   const [editingWallet, setEditingWallet] = useState<WalletDTO | null>(null);
@@ -332,6 +366,7 @@ export default function AdminConsole({
     | null
   >(null);
   const [deleting, setDeleting] = useState(false);
+  const [clearNotifOpen, setClearNotifOpen] = useState(false);
   const [detailsId, setDetailsId] = useState<string | null>(null);
   const [viewSms, setViewSms] = useState<SmsLogDTO | null>(null);
   const [copyingConfig, setCopyingConfig] = useState(false);
@@ -418,25 +453,25 @@ export default function AdminConsole({
   // ── overview data ──
   const [payments, setPayments] = useState<PaymentDTO[]>([]);
   const [smsLogs, setSmsLogs] = useState<SmsLogDTO[]>([]);
+  // Both lists hold only the page on screen; the server searches, filters and counts.
+  const [paymentsTotal, setPaymentsTotal] = useState(0);
+  const [smsTotal, setSmsTotal] = useState(0);
+  const [nextExpiryAt, setNextExpiryAt] = useState<string | null>(null);
+  const [loadedQuery, setLoadedQuery] = useState("");
   const [websites, setWebsites] = useState<WebsiteDTO[]>([]);
   const [wallets, setWallets] = useState<WalletDTO[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [smsCounts, setSmsCounts] = useState<Record<string, number>>({});
   const [stats, setStats] = useState<DashboardStats>(EMPTY_STATS);
   const [dashboard, setDashboard] = useState<DashboardData>(EMPTY_DASHBOARD);
-  const [filters, setFilters] = useState({ paymentStatus: "", smsStatus: "", method: "", websiteId: "" });
+  const [filters, setFilters] = useState({ paymentStatus: "", smsStatus: "", method: "", websiteId: "", q: "", smsQ: "" });
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [initialLoading, setInitialLoading] = useState(true);
   const lastLoadErr = useRef<string | null>(null);
 
   // ── website / api key form ──
-  const [siteForm, setSiteForm] = useState({
-    name: "",
-    domain: "",
-    logoUrl: "",
-    supportNumber: "",
-    webhookUrl: "",
-  });
+  const [siteForm, setSiteForm] = useState(EMPTY_SITE);
+  const [contactErrors, setContactErrors] = useState<string[]>([]);
   const [siteErrors, setSiteErrors] = useState<Record<string, string>>({});
 
   // ── wallet form ──
@@ -452,11 +487,14 @@ export default function AdminConsole({
     bkashNumber: "",
     nagadNumber: "",
     rocketNumber: "",
-    paymentTtlMinutes: "15",
-    matchWindowMinutes: "30",
+    // Empty until loaded, so a failed load never looks like a saved value.
+    paymentTtlMinutes: "",
+    matchWindowMinutes: "",
     source: "env" as "database" | "env",
     updatedAt: null as string | null,
   });
+  /** What is typed in the timing dialog; the card keeps showing the saved values. */
+  const [timingForm, setTimingForm] = useState({ paymentTtlMinutes: "", matchWindowMinutes: "" });
   const [settingsErrors, setSettingsErrors] = useState<Record<string, string>>({});
   const [settingsLoading, setSettingsLoading] = useState(true);
   const [settingsSaving, setSettingsSaving] = useState(false);
@@ -466,11 +504,13 @@ export default function AdminConsole({
 
   const overviewQuery = useMemo(() => {
     const qs = new URLSearchParams(Object.entries(filters).filter(([, v]) => v));
-    qs.set("limit", "200");
+    qs.set("limit", String(PAGE_SIZE));
+    qs.set("page", String(txPage));
+    qs.set("smsPage", String(smsPage));
     qs.set("period", dashPeriod);
     if (dashPeriod !== "all") qs.set("date", dashPeriod === "day" ? dashDay : dashPeriod === "month" ? dashMonth : dashYear);
     return qs.toString();
-  }, [filters, dashPeriod, dashDay, dashMonth, dashYear]);
+  }, [filters, txPage, smsPage, dashPeriod, dashDay, dashMonth, dashYear]);
   const overviewQueryRef = useRef(overviewQuery);
   overviewQueryRef.current = overviewQuery;
   const loadState = useRef({ running: false, again: false, timer: undefined as ReturnType<typeof setTimeout> | undefined });
@@ -499,7 +539,10 @@ export default function AdminConsole({
           continue;
         }
         setPayments(data.payments ?? []);
+        setPaymentsTotal(data.paymentsTotal ?? 0);
         setSmsLogs(data.smsLogs ?? []);
+        setSmsTotal(data.smsTotal ?? 0);
+        setNextExpiryAt(data.nextExpiryAt ?? null);
         setWebsites(data.websites ?? []);
         setWallets(data.wallets ?? []);
         setCounts(data.counts ?? {});
@@ -515,6 +558,7 @@ export default function AdminConsole({
           toast.error(msg);
         }
       }
+      setLoadedQuery(query);
       setInitialLoading(false);
     } while (state.again);
     state.running = false;
@@ -537,7 +581,7 @@ export default function AdminConsole({
     fetch("/api/admin/settings", { cache: "no-store" })
       .then((r) => r.json())
       .then((d) => {
-        if (!d.settings) return;
+        if (!d.settings) throw new Error("settings not loaded");
         setSettings({
           bkashNumber: d.settings.bkashNumber ?? "",
           nagadNumber: d.settings.nagadNumber ?? "",
@@ -548,7 +592,9 @@ export default function AdminConsole({
           updatedAt: d.settings.updatedAt ?? null,
         });
       })
-      .catch(() => undefined)
+      .catch(() =>
+        toast.error(langRef.current === "bn" ? "সেটিংস লোড করা যায়নি। পেজটি রিফ্রেশ করুন।" : "Could not load settings. Please refresh the page."),
+      )
       .finally(() => setSettingsLoading(false));
   }, [isLogin]);
 
@@ -619,12 +665,11 @@ export default function AdminConsole({
   // Nothing announces an expiry, so wake up once when the next pending payment runs out.
   useEffect(() => {
     if (isLogin || !autoRefresh) return;
-    const next = Math.min(...payments.filter((p) => p.status === "pending").map((p) => new Date(p.expiresAt).getTime()));
-    if (!Number.isFinite(next)) return;
-    const left = next - Date.now();
+    if (!nextExpiryAt) return;
+    const left = new Date(nextExpiryAt).getTime() - Date.now();
     const timer = setTimeout(load, left > 0 ? left + 1000 : 15_000);
     return () => clearTimeout(timer);
-  }, [payments, autoRefresh, isLogin, load]);
+  }, [payments, nextExpiryAt, autoRefresh, isLogin, load]);
 
   // ── filtered + paginated slices ──
   const filteredWebsites = useMemo(
@@ -635,7 +680,7 @@ export default function AdminConsole({
     [websites, siteStatusFilter],
   );
   const pagedWebsites = useMemo(
-    () => filteredWebsites.slice((sitePage - 1) * PAGE_SIZE, sitePage * PAGE_SIZE),
+    () => pageSlice(filteredWebsites, sitePage),
     [filteredWebsites, sitePage],
   );
 
@@ -650,19 +695,12 @@ export default function AdminConsole({
     [wallets, walletMethodFilter, walletStatusFilter],
   );
   const pagedWallets = useMemo(
-    () => filteredWallets.slice((walletPage - 1) * PAGE_SIZE, walletPage * PAGE_SIZE),
+    () => pageSlice(filteredWallets, walletPage),
     [filteredWallets, walletPage],
   );
 
-  const pagedPayments = useMemo(
-    () => payments.slice((txPage - 1) * PAGE_SIZE, txPage * PAGE_SIZE),
-    [payments, txPage],
-  );
-
-  const pagedSmsLogs = useMemo(
-    () => smsLogs.slice((smsPage - 1) * PAGE_SIZE, smsPage * PAGE_SIZE),
-    [smsLogs, smsPage],
-  );
+  /** Dims a list while its next page or search result is on the way. */
+  const listClass = `transition-opacity ${!initialLoading && loadedQuery !== overviewQuery ? "opacity-50" : ""}`;
 
   async function copyText(text: string, key: string) {
     try {
@@ -699,16 +737,29 @@ export default function AdminConsole({
     router.refresh();
   }
 
-  async function onCreateWebsite(e: React.FormEvent) {
+  function openSiteModal(w: WebsiteDTO | null) {
+    setEditingSite(w);
+    setSiteForm(
+      w
+        ? { name: w.name, domain: w.domain ?? "", logoUrl: w.logoUrl ?? "", supportContacts: w.supportContacts, webhookUrl: w.webhookUrl ?? "" }
+        : EMPTY_SITE,
+    );
+    setSiteErrors({});
+    setContactErrors([]);
+    setSiteModalOpen(true);
+  }
+
+  async function onSaveWebsite(e: React.FormEvent) {
     e.preventDefault();
-    const parsed = createWebsiteSchema.safeParse(siteForm);
+    const editing = editingSite;
+    const parsed = (editing ? updateWebsiteSchema : createWebsiteSchema).safeParse(siteForm);
+    setContactErrors(siteForm.supportContacts.map((_, i) => contactProblem(siteForm.supportContacts, i, lang)));
     if (!parsed.success) {
       const rawErrs = extractFieldErrors(parsed.error);
       if (lang === "bn") {
         const bnErrs: Record<string, string> = {};
         for (const [k, v] of Object.entries(rawErrs)) {
-          if (k === "name") bnErrs[k] = "ব্র্যান্ডের নাম অবশ্যই দিতে হবে";
-          else if (k === "supportNumber") bnErrs[k] = "সঠিক বাংলাদেশি নম্বর দিন";
+          if (k === "name") bnErrs[k] = "ব্র্যান্ডের নাম দিন (২ থেকে ৮০ অক্ষর)";
           else if (k === "domain" || k === "logoUrl" || k === "webhookUrl") bnErrs[k] = "সঠিক URL দিন";
           else bnErrs[k] = v;
         }
@@ -720,21 +771,25 @@ export default function AdminConsole({
     }
     setSiteErrors({});
     setBusy(true);
-    const r = await sendJson("/api/admin/websites", parsed.data, "POST");
+    const r = editing
+      ? await sendJson(`/api/admin/websites/${editing.id}`, parsed.data, "PATCH")
+      : await sendJson("/api/admin/websites", parsed.data, "POST");
     setBusy(false);
     const d = r.data as { error?: string; fieldErrors?: Record<string, string>; website?: WebsiteDTO };
-    if (r.httpStatus === 201 && d?.website) {
-      setSiteForm({ name: "", domain: "", logoUrl: "", supportNumber: "", webhookUrl: "" });
+    if ((r.httpStatus === 201 || r.httpStatus === 200) && d?.website) {
       setSiteModalOpen(false);
+      const { name } = d.website;
       toast.success(
-        lang === "bn"
-          ? `"${d.website.name}" এর জন্য API Key তৈরি হয়েছে।`
-          : `API key generated for "${d.website.name}".`,
+        editing
+          ? lang === "bn" ? `"${name}" আপডেট হয়েছে।` : `Updated "${name}".`
+          : lang === "bn" ? `"${name}" এর জন্য API Key তৈরি হয়েছে।` : `API key generated for "${name}".`,
       );
       load();
     } else {
       if (d?.fieldErrors) setSiteErrors(d.fieldErrors);
-      toast.error(d?.error || (lang === "bn" ? "API Key তৈরি করা যায়নি।" : "Failed to generate API key."));
+      toast.error(d?.error || (editing
+        ? lang === "bn" ? "পরিবর্তন সেভ করা যায়নি।" : "Failed to save changes."
+        : lang === "bn" ? "API Key তৈরি করা যায়নি।" : "Failed to generate API key."));
     }
   }
 
@@ -750,6 +805,19 @@ export default function AdminConsole({
       );
     }
     load();
+  }
+
+  async function clearNotifications() {
+    setDeleting(true);
+    const ok = await fetch("/api/admin/notifications", { method: "DELETE" }).then((r) => r.ok, () => false);
+    setDeleting(false);
+    setClearNotifOpen(false);
+    if (ok) {
+      setNotifications([]);
+      toast.success(lang === "bn" ? "সব নোটিফিকেশন মুছে ফেলা হয়েছে।" : "All notifications deleted.");
+    } else {
+      toast.error(lang === "bn" ? "নোটিফিকেশন মুছে ফেলা যায়নি। আবার চেষ্টা করুন।" : "Could not delete notifications. Please try again.");
+    }
   }
 
   async function confirmDelete() {
@@ -858,8 +926,8 @@ export default function AdminConsole({
   async function onSaveSettings(e: React.FormEvent) {
     e.preventDefault();
     const parsed = updateSettingsSchema.safeParse({
-      paymentTtlMinutes: settings.paymentTtlMinutes,
-      matchWindowMinutes: settings.matchWindowMinutes,
+      paymentTtlMinutes: timingForm.paymentTtlMinutes,
+      matchWindowMinutes: timingForm.matchWindowMinutes,
     });
     if (!parsed.success) {
       const rawErrs = extractFieldErrors(parsed.error);
@@ -1287,8 +1355,8 @@ export default function AdminConsole({
                         <button
                           type="button"
                           onClick={() => {
-                            setNotifications([]);
-                            fetch("/api/admin/notifications", { method: "DELETE" }).catch(() => undefined);
+                            setNotifOpen(false);
+                            setClearNotifOpen(true);
                           }}
                           className="rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                         >
@@ -1765,8 +1833,8 @@ export default function AdminConsole({
                 loading={initialLoading}
                 subtitle={
                   lang === "bn"
-                    ? "এখান থেকে API Key তৈরি করে আপনার মেইন ওয়েবসাইটে ব্যবহার করুন। ব্র্যান্ডের নাম, লোগো ও সাপোর্ট নম্বর চেকআউটে দেখা যাবে।"
-                    : "Generate API keys for your main websites. Brand name, logo, and support number appear automatically on checkout."
+                    ? "এখান থেকে API Key তৈরি করে আপনার মেইন ওয়েবসাইটে ব্যবহার করুন। ব্র্যান্ডের নাম, লোগো ও সাপোর্ট চেকআউটে দেখা যাবে।"
+                    : "Generate API keys for your main websites. Brand name, logo, and support contacts appear automatically on checkout."
                 }
                 action={
                   <div className="flex flex-wrap gap-2">
@@ -1774,7 +1842,7 @@ export default function AdminConsole({
                       <Code2 className="h-4 w-4" />
                       {lang === "bn" ? "ইন্টিগ্রেশন গাইড" : "API Guide"}
                     </Button>
-                    <Button type="button" onClick={() => { setSiteErrors({}); setSiteModalOpen(true); }}>
+                    <Button type="button" onClick={() => openSiteModal(null)}>
                       <Plus className="h-4 w-4" />
                       {lang === "bn" ? "নতুন API Key তৈরি" : "Generate API Key"}
                     </Button>
@@ -1872,7 +1940,18 @@ export default function AdminConsole({
                             </div>
                           </div>
                         </TableCell>
-                        <TableCell className="font-digits text-sm text-muted-foreground">{w.supportNumber || "—"}</TableCell>
+                        <TableCell
+                          className="font-digits text-sm text-muted-foreground"
+                          title={w.supportContacts.map((c) => `${CONTACT_LABEL[c.type][lang]}: ${c.value}`).join("\n")}
+                        >
+                          {w.supportContacts.length === 0 ? "—" : (
+                            <span className="inline-flex items-center gap-1.5">
+                              <ContactIcon type={w.supportContacts[0].type} />
+                              {w.supportContacts[0].value}
+                              {w.supportContacts.length > 1 && ` +${fmtDigits(w.supportContacts.length - 1, lang)}`}
+                            </span>
+                          )}
+                        </TableCell>
                         <TableCell>
                           <div className="flex items-center gap-1.5">
                             <code className="font-digits rounded bg-muted px-2 py-0.5 text-xs">{w.apiKey.slice(0, 16)}…</code>
@@ -1895,14 +1974,26 @@ export default function AdminConsole({
                           </button>
                         </TableCell>
                         <TableCell className="text-right">
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget({ kind: "website", item: w })}
-                            className="inline-flex items-center justify-center p-1 text-red-500 transition-colors hover:text-red-400"
-                            aria-label={lang === "bn" ? "ডিলিট" : "Delete"}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openSiteModal(w)}
+                              className="inline-flex items-center justify-center p-1 text-blue-500 transition-colors hover:text-blue-400"
+                              aria-label={lang === "bn" ? "এডিট" : "Edit"}
+                              title={lang === "bn" ? "এডিট" : "Edit"}
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget({ kind: "website", item: w })}
+                              className="inline-flex items-center justify-center p-1 text-red-500 transition-colors hover:text-red-400"
+                              aria-label={lang === "bn" ? "ডিলিট" : "Delete"}
+                              title={lang === "bn" ? "ডিলিট" : "Delete"}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -1910,31 +2001,41 @@ export default function AdminConsole({
                 </Table>
               </SectionScaffold>
 
-              {/* Modal: Generate API Key */}
+              {/* Modal: generate an API key, or edit its website */}
               <AppModal
                 open={siteModalOpen}
                 onOpenChange={setSiteModalOpen}
-                title={lang === "bn" ? "নতুন API Key তৈরি করুন" : "Generate API Key"}
+                title={
+                  editingSite
+                    ? lang === "bn" ? "ওয়েবসাইট এডিট করুন" : "Edit Website"
+                    : lang === "bn" ? "নতুন API Key তৈরি করুন" : "Generate API Key"
+                }
                 description={
-                  lang === "bn"
-                    ? "কোন ওয়েবসাইটে ব্যবহার করবেন তার নাম, ডোমেইন, লোগো ও সাপোর্ট নম্বর দিন।"
-                    : "Enter the target website name, domain, logo, and support number."
+                  editingSite
+                    ? lang === "bn"
+                      ? "API Key একই থাকবে, তাই ওয়েবসাইটে কিছু বদলাতে হবে না।"
+                      : "The API key stays the same, so nothing changes in your website."
+                    : lang === "bn"
+                    ? "কোন ওয়েবসাইটে ব্যবহার করবেন তার নাম, ডোমেইন, লোগো ও সাপোর্টের মাধ্যম দিন।"
+                    : "Enter the target website name, domain, logo, and support contacts."
                 }
                 footer={
                   <>
                     <Button type="button" variant="outline" onClick={() => setSiteModalOpen(false)}>
                       {lang === "bn" ? "বাতিল" : "Cancel"}
                     </Button>
-                    <Button type="submit" form="create-website-form" loading={busy}>
-                      {!busy && <KeyRound className="h-4 w-4" />}
-                      {busy
-                        ? lang === "bn" ? "তৈরি হচ্ছে…" : "Generating…"
-                        : lang === "bn" ? "API Key তৈরি করুন" : "Generate API Key"}
+                    <Button type="submit" form="website-form" loading={busy}>
+                      {!busy && !editingSite && <KeyRound className="h-4 w-4" />}
+                      {editingSite
+                        ? lang === "bn" ? "সেভ করুন" : "Save"
+                        : busy
+                          ? lang === "bn" ? "তৈরি হচ্ছে…" : "Generating…"
+                          : lang === "bn" ? "API Key তৈরি করুন" : "Generate API Key"}
                     </Button>
                   </>
                 }
               >
-                <form id="create-website-form" onSubmit={onCreateWebsite} className="space-y-3.5" noValidate>
+                <form id="website-form" onSubmit={onSaveWebsite} className="space-y-3.5" noValidate>
                   <div className="space-y-1.5">
                     <Label>{lang === "bn" ? "ব্র্যান্ড / দোকানের নাম *" : "Brand / Store Name *"}</Label>
                     <Input
@@ -1948,33 +2049,18 @@ export default function AdminConsole({
                     />
                     {siteErrors.name && <p className="field-error">{siteErrors.name}</p>}
                   </div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <Label>{lang === "bn" ? "ওয়েবসাইট URL / ডোমেইন" : "Target Website URL / Domain"}</Label>
-                      <Input
-                        className={siteErrors.domain ? "input-invalid" : ""}
-                        value={siteForm.domain}
-                        onChange={(e) => {
-                          setSiteForm({ ...siteForm, domain: e.target.value });
-                          if (siteErrors.domain) setSiteErrors({ ...siteErrors, domain: "" });
-                        }}
-                        placeholder="https://mystore.com"
-                      />
-                      {siteErrors.domain && <p className="field-error">{siteErrors.domain}</p>}
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label>{lang === "bn" ? "সাপোর্ট নম্বর" : "Support Number"}</Label>
-                      <Input
-                        className={`font-digits ${siteErrors.supportNumber ? "input-invalid" : ""}`}
-                        value={siteForm.supportNumber}
-                        onChange={(e) => {
-                          setSiteForm({ ...siteForm, supportNumber: e.target.value });
-                          if (siteErrors.supportNumber) setSiteErrors({ ...siteErrors, supportNumber: "" });
-                        }}
-                        placeholder="01712345678"
-                      />
-                      {siteErrors.supportNumber && <p className="field-error">{siteErrors.supportNumber}</p>}
-                    </div>
+                  <div className="space-y-1.5">
+                    <Label>{lang === "bn" ? "ওয়েবসাইট URL / ডোমেইন" : "Target Website URL / Domain"}</Label>
+                    <Input
+                      className={siteErrors.domain ? "input-invalid" : ""}
+                      value={siteForm.domain}
+                      onChange={(e) => {
+                        setSiteForm({ ...siteForm, domain: e.target.value });
+                        if (siteErrors.domain) setSiteErrors({ ...siteErrors, domain: "" });
+                      }}
+                      placeholder="https://mystore.com"
+                    />
+                    {siteErrors.domain && <p className="field-error">{siteErrors.domain}</p>}
                   </div>
                   <div className="space-y-1.5">
                     <Label>{lang === "bn" ? "ব্র্যান্ড লোগো URL" : "Brand Logo URL"}</Label>
@@ -1989,6 +2075,15 @@ export default function AdminConsole({
                     />
                     {siteErrors.logoUrl && <p className="field-error">{siteErrors.logoUrl}</p>}
                   </div>
+                  <SupportContactsField
+                    contacts={siteForm.supportContacts}
+                    errors={contactErrors}
+                    lang={lang}
+                    onChange={(supportContacts, errors) => {
+                      setSiteForm({ ...siteForm, supportContacts });
+                      setContactErrors(errors);
+                    }}
+                  />
                   <div className="space-y-1.5">
                     <Label>{lang === "bn" ? "ওয়েবহুক URL" : "Webhook URL"}</Label>
                     <Input
@@ -2002,6 +2097,18 @@ export default function AdminConsole({
                     />
                     {siteErrors.webhookUrl && <p className="field-error">{siteErrors.webhookUrl}</p>}
                   </div>
+                  {editingSite && (
+                    <WebhookSecretField
+                      website={editingSite}
+                      lang={lang}
+                      copied={copiedId === `secret-${editingSite.id}`}
+                      onCopy={(secret) => void copyText(secret, `secret-${editingSite.id}`)}
+                      onChanged={(webhookSecret) => {
+                        setEditingSite({ ...editingSite, webhookSecret });
+                        load();
+                      }}
+                    />
+                  )}
                 </form>
               </AppModal>
 
@@ -2402,7 +2509,7 @@ export default function AdminConsole({
                 },
                 {
                   label: lang === "bn" ? "মোট এন্ট্রি" : "Filtered Entries",
-                  value: payments.length,
+                  value: paymentsTotal,
                   sub: lang === "bn" ? "বর্তমান ফিল্টার অনুযায়ী" : "Matching current filter",
                   icon: <ReceiptText className="h-4 w-4" />,
                   tone: "cyan",
@@ -2410,6 +2517,15 @@ export default function AdminConsole({
               ]}
               filters={
                 <>
+                  <SearchInput
+                    value={filters.q}
+                    placeholder={lang === "bn" ? "অর্ডার আইডি, TrxID বা নম্বর খুঁজুন" : "Search order ID, TrxID or number"}
+                    clearLabel={lang === "bn" ? "মুছুন" : "Clear"}
+                    onSearch={(q) => {
+                      setFilters((f) => ({ ...f, q }));
+                      setTxPage(1);
+                    }}
+                  />
                   <Select
                     value={filters.websiteId || "__all__"}
                     onValueChange={(v) => {
@@ -2433,6 +2549,7 @@ export default function AdminConsole({
                     onValueChange={(v) => {
                       setFilters({ ...filters, method: v === "__all__" ? "" : v });
                       setTxPage(1);
+                      setSmsPage(1);
                     }}
                   >
                     <SelectTrigger className="w-[150px]">
@@ -2468,16 +2585,16 @@ export default function AdminConsole({
               pagination={{
                 page: txPage,
                 pageSize: PAGE_SIZE,
-                total: payments.length,
+                total: paymentsTotal,
                 lang,
                 onPageChange: setTxPage,
               }}
             >
-              <Table>
+              <Table className={listClass}>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>{lang === "bn" ? "সময়" : "Time"}</TableHead>
-                    <TableHead>{lang === "bn" ? "ওয়েবসাইট" : "Source Website"}</TableHead>
+                    <TableHead>{lang === "bn" ? "সময়" : "Time"}</TableHead>
+                    <TableHead>{lang === "bn" ? "ওয়েবসাইট" : "Source Website"}</TableHead>
                     <TableHead>{lang === "bn" ? "অর্ডার" : "Order"}</TableHead>
                     <TableHead>{lang === "bn" ? "প্রোভাইডার" : "Provider"}</TableHead>
                     <TableHead>{lang === "bn" ? "পরিমাণ" : "Amount"}</TableHead>
@@ -2489,14 +2606,14 @@ export default function AdminConsole({
                 </TableHeader>
                 <TableBody>
                   {initialLoading && <TableSkeletonRows columns={["time", "site", "text", "short", "short", "long", "badge", "text", "buttonAndIcon"]} />}
-                  {!initialLoading && pagedPayments.length === 0 && (
+                  {!initialLoading && payments.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={9} className="py-8 text-center text-muted-foreground">
                         {lang === "bn" ? "কোনো লেনদেন পাওয়া যায়নি।" : "No payments found."}
                       </TableCell>
                     </TableRow>
                   )}
-                  {pagedPayments.map((p) => (
+                  {payments.map((p) => (
                     <TableRow key={p.id}>
                       <TableCell className="font-digits text-xs text-muted-foreground">{fmtTime(p.createdAt, lang)}</TableCell>
                       <TableCell>
@@ -2600,7 +2717,7 @@ export default function AdminConsole({
                 },
                 {
                   label: lang === "bn" ? "মোট এসএমএস" : "Filtered Logs",
-                  value: smsLogs.length,
+                  value: smsTotal,
                   sub: lang === "bn" ? "বর্তমান ফিল্টার অনুযায়ী" : "Matching current filter",
                   icon: <Activity className="h-4 w-4" />,
                   tone: "cyan",
@@ -2608,10 +2725,20 @@ export default function AdminConsole({
               ]}
               filters={
                 <>
+                  <SearchInput
+                    value={filters.smsQ}
+                    placeholder={lang === "bn" ? "TrxID, নম্বর বা মেসেজ খুঁজুন" : "Search TrxID, number or message"}
+                    clearLabel={lang === "bn" ? "মুছুন" : "Clear"}
+                    onSearch={(smsQ) => {
+                      setFilters((f) => ({ ...f, smsQ }));
+                      setSmsPage(1);
+                    }}
+                  />
                   <Select
                     value={filters.method || "__all__"}
                     onValueChange={(v) => {
                       setFilters({ ...filters, method: v === "__all__" ? "" : v });
+                      setTxPage(1);
                       setSmsPage(1);
                     }}
                   >
@@ -2649,15 +2776,15 @@ export default function AdminConsole({
               pagination={{
                 page: smsPage,
                 pageSize: PAGE_SIZE,
-                total: smsLogs.length,
+                total: smsTotal,
                 lang,
                 onPageChange: setSmsPage,
               }}
             >
-              <Table>
+              <Table className={listClass}>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>{lang === "bn" ? "সময়" : "Received"}</TableHead>
+                    <TableHead>{lang === "bn" ? "সময়" : "Received"}</TableHead>
                     <TableHead>{lang === "bn" ? "সেন্ডার আইডি" : "Sender ID"}</TableHead>
                     <TableHead>{lang === "bn" ? "অবস্থা" : "Status"}</TableHead>
                     <TableHead>{lang === "bn" ? "প্রোভাইডার" : "Provider"}</TableHead>
@@ -2670,14 +2797,16 @@ export default function AdminConsole({
                 </TableHeader>
                 <TableBody>
                   {initialLoading && <TableSkeletonRows columns={["time", "text", "badge", "short", "short", "text", "text", "text", "iconButton"]} />}
-                  {!initialLoading && pagedSmsLogs.length === 0 && (
+                  {!initialLoading && smsLogs.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={9} className="py-8 text-center text-muted-foreground">
-                        {lang === "bn" ? "এখনো কোনো এসএমএস লগ নেই।" : "No SMS logs yet."}
+                        {filters.smsQ || filters.smsStatus || filters.method
+                          ? lang === "bn" ? "কোনো এসএমএস পাওয়া যায়নি।" : "No SMS found."
+                          : lang === "bn" ? "এখনো কোনো এসএমএস লগ নেই।" : "No SMS logs yet."}
                       </TableCell>
                     </TableRow>
                   )}
-                  {pagedSmsLogs.map((s) => (
+                  {smsLogs.map((s) => (
                     <TableRow key={s.id}>
                       <TableCell className="font-digits text-xs text-muted-foreground">{fmtTime(s.createdAt, lang)}</TableCell>
                       <TableCell className="font-digits text-sm text-muted-foreground">{s.senderId}</TableCell>
@@ -2762,6 +2891,8 @@ export default function AdminConsole({
                         <div className="font-digits mt-1 text-lg font-semibold">
                           {settingsLoading ? (
                             <SkeletonText />
+                          ) : !settings.paymentTtlMinutes ? (
+                            "—"
                           ) : (
                             `${fmtDigits(settings.paymentTtlMinutes, lang)} ${lang === "bn" ? "মিনিট" : "min"}`
                           )}
@@ -2774,6 +2905,8 @@ export default function AdminConsole({
                         <div className="font-digits mt-1 text-lg font-semibold">
                           {settingsLoading ? (
                             <SkeletonText />
+                          ) : !settings.matchWindowMinutes ? (
+                            "—"
                           ) : (
                             `${fmtDigits(settings.matchWindowMinutes, lang)} ${lang === "bn" ? "মিনিট" : "min"}`
                           )}
@@ -2785,14 +2918,20 @@ export default function AdminConsole({
                       <span className="font-digits text-xs text-muted-foreground">
                         {settingsLoading
                           ? <SkeletonText className="w-44" />
+                          : !settings.paymentTtlMinutes
+                          ? lang === "bn" ? "লোড করা যায়নি" : "Could not load"
                           : settings.updatedAt
                           ? `${lang === "bn" ? "সর্বশেষ আপডেট:" : "Last updated:"} ${fmtTime(settings.updatedAt, lang)}`
                           : lang === "bn" ? "এখনো সেভ করা হয়নি" : "Using default configuration"}
                       </span>
                       <Button
                         type="button"
-                        disabled={settingsLoading}
+                        disabled={settingsLoading || !settings.paymentTtlMinutes}
                         onClick={() => {
+                          setTimingForm({
+                            paymentTtlMinutes: settings.paymentTtlMinutes,
+                            matchWindowMinutes: settings.matchWindowMinutes,
+                          });
                           setSettingsErrors({});
                           setTimingModalOpen(true);
                         }}
@@ -3002,9 +3141,9 @@ export default function AdminConsole({
                         min={1}
                         max={1440}
                         className={`font-digits ${settingsErrors.paymentTtlMinutes ? "input-invalid" : ""}`}
-                        value={settings.paymentTtlMinutes}
+                        value={timingForm.paymentTtlMinutes}
                         onChange={(e) => {
-                          setSettings({ ...settings, paymentTtlMinutes: e.target.value });
+                          setTimingForm({ ...timingForm, paymentTtlMinutes: e.target.value });
                           if (settingsErrors.paymentTtlMinutes) setSettingsErrors({ ...settingsErrors, paymentTtlMinutes: "" });
                         }}
                       />
@@ -3017,9 +3156,9 @@ export default function AdminConsole({
                         min={1}
                         max={1440}
                         className={`font-digits ${settingsErrors.matchWindowMinutes ? "input-invalid" : ""}`}
-                        value={settings.matchWindowMinutes}
+                        value={timingForm.matchWindowMinutes}
                         onChange={(e) => {
-                          setSettings({ ...settings, matchWindowMinutes: e.target.value });
+                          setTimingForm({ ...timingForm, matchWindowMinutes: e.target.value });
                           if (settingsErrors.matchWindowMinutes) setSettingsErrors({ ...settingsErrors, matchWindowMinutes: "" });
                         }}
                       />
@@ -3107,6 +3246,21 @@ export default function AdminConsole({
         confirmLabel={lang === "bn" ? "হ্যাঁ, মুছুন" : "Yes, Delete"}
         loading={deleting}
         onConfirm={confirmDelete}
+      />
+
+      <ConfirmModal
+        open={clearNotifOpen}
+        onOpenChange={setClearNotifOpen}
+        title={lang === "bn" ? "সব নোটিফিকেশন মুছে ফেলবেন?" : "Delete all notifications?"}
+        description={
+          lang === "bn"
+            ? "তালিকার সব নোটিফিকেশন স্থায়ীভাবে মুছে যাবে। লেনদেন ও এসএমএস লগ আগের মতোই থাকবে।"
+            : "Every notification is removed for good. Payments and SMS logs are not affected."
+        }
+        cancelLabel={lang === "bn" ? "বাতিল" : "Cancel"}
+        confirmLabel={lang === "bn" ? "হ্যাঁ, মুছুন" : "Yes, Delete"}
+        loading={deleting}
+        onConfirm={clearNotifications}
       />
     </div>
   );

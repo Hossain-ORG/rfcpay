@@ -4,7 +4,6 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 enum PaymentMethod {
@@ -37,9 +36,14 @@ model Website {
   name          String
   domain        String?
   logoUrl       String?
+  /// Replaced by supportContacts; no longer read or written.
   supportNumber String?  @db.VarChar(20)
+  /// [{ type, value }], see SupportContact in src/lib/payments/validation.ts
+  supportContacts Json   @default("[]")
   apiKey        String   @unique
   webhookUrl    String?
+  /// Signs this website's webhooks. Null (made before this existed) = the shared WEBHOOK_SECRET.
+  webhookSecret String?
   isActive      Boolean  @default(true)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
@@ -183,6 +187,8 @@ model PaymentSettings {
   supportPhone       String   @default("")
   supportWhatsapp    String   @default("")
   supportTelegram    String   @default("")
+  supportEmail       String   @default("")
+  supportMessenger   String   @default("")
   updatedAt          DateTime @updatedAt
 }
 

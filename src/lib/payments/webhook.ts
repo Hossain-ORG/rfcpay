@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { Payment, Prisma, WebhookDelivery } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { getEnv } from "@/lib/env";
@@ -6,7 +7,8 @@ import { hmacHex } from "./security";
 
 /**
  * Merchant webhook, sent when a payment becomes PAID.
- * Header `x-signature` = hex(HMAC_SHA256(WEBHOOK_SECRET, `${x-timestamp}.${body}`)).
+ * Header `x-signature` = hex(HMAC_SHA256(secret, `${x-timestamp}.${body}`)), where secret is the website's own
+ * `webhookSecret`, or WEBHOOK_SECRET for websites that have none.
  *
  * Deliveries are rows in WebhookDelivery, so retries survive a restart (`src/instrumentation.ts`
  * resumes them). The receiver may see the same paymentId twice.
@@ -16,6 +18,18 @@ import { hmacHex } from "./security";
 const RETRY_DELAYS_MS = [10_000, 30_000, 2 * 60_000, 10 * 60_000, 60 * 60_000, 6 * 60 * 60_000];
 export const MAX_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
 const BATCH = 20;
+
+export const newWebhookSecret = () => `whsec_${randomBytes(24).toString("hex")}`;
+
+/** Looked up for every attempt, so a retry is signed with the secret that is valid now. */
+async function secretFor(paymentId: string): Promise<string> {
+  const payment = await prisma.payment.findUnique({
+    where: { id: paymentId },
+    select: { website: { select: { webhookSecret: true } } },
+  });
+  const env = getEnv();
+  return payment?.website?.webhookSecret || env.WEBHOOK_SECRET || env.SMS_HMAC_SECRET;
+}
 
 export async function queuePaidWebhook(
   db: Prisma.TransactionClient,
@@ -58,9 +72,9 @@ async function takeAttempt(d: WebhookDelivery): Promise<boolean> {
 
 async function post(d: WebhookDelivery): Promise<string | null> {
   try {
-    const env = getEnv();
+    const secret = await secretFor(d.paymentId);
     const ts = Math.floor(Date.now() / 1000).toString();
-    const signature = hmacHex(env.WEBHOOK_SECRET || env.SMS_HMAC_SECRET, `${ts}.${d.payload}`);
+    const signature = hmacHex(secret, `${ts}.${d.payload}`);
     const r = await fetch(d.url, {
       method: "POST",
       headers: { "content-type": "application/json", "x-timestamp": ts, "x-signature": signature },

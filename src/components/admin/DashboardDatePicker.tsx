@@ -67,9 +67,10 @@ export function DashboardDatePicker({
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
-  const now = new Date();
-  const currentYearNum = now.getFullYear();
-  const currentMonthIdx = now.getMonth();
+  // Bangladesh date, like the dashboard numbers, whatever the browser's time zone is.
+  const todayIso = bdDate();
+  const currentYearNum = Number(todayIso.slice(0, 4));
+  const currentMonthIdx = Number(todayIso.slice(5, 7)) - 1;
   const minYearNum = currentYearNum - 6;
   const yearsList = Array.from({ length: 7 }, (_, i) => String(currentYearNum - i));
 
@@ -100,12 +101,7 @@ export function DashboardDatePicker({
       setOpen(false);
     };
     document.addEventListener("mousedown", onDown);
-    const canPrevDayMonth = viewYear > minYearNum || (viewYear === minYearNum && viewMonth > 0);
-  const canNextDayMonth = viewYear < currentYearNum || (viewYear === currentYearNum && viewMonth < currentMonthIdx);
-  const canPrevMonthYear = monthGridYear > minYearNum;
-  const canNextMonthYear = monthGridYear < currentYearNum;
-
-  return () => document.removeEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
   }, [open]);
 
   const monthsFull = lang === "bn" ? MONTHS_BN_FULL : MONTHS_EN_FULL;
@@ -131,7 +127,6 @@ export function DashboardDatePicker({
   // Build calendar cells for Day view
   const firstDow = new Date(viewYear, viewMonth, 1).getDay();
   const daysInViewMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
-  const todayIso = bdDate();
 
   const stepViewMonth = (delta: number) => {
     let nextM = viewMonth + delta;

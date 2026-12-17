@@ -329,7 +329,7 @@ export default function CheckoutClient({ initial, channels, brand, dark, initial
   }
 
   const theme = `checkout-stage ck-theme-${selectedMethod}${dark ? " ck-dark" : ""}`;
-  const support = <SupportLinks brand={brand} lang={lang} />;
+  const support = <SupportLinks contacts={brand.contacts} lang={lang} />;
 
   const summary = (rows: [string, React.ReactNode][]) => (
     <dl className="ck-summary">

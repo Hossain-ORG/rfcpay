@@ -14,7 +14,7 @@ export default function LoginClient({ initialLang = "en" }: { initialLang?: "en"
   const router = useRouter();
   const searchParams = useSearchParams();
   const nextParam = searchParams.get("next");
-  const safeNext = nextParam && nextParam.startsWith("/admin") ? nextParam : "/admin/dashboard";
+  const safeNext = nextParam && /^\/admin([/?]|$)/.test(nextParam) ? nextParam : "/admin/dashboard";
 
   const [lang] = useState<"en" | "bn">(initialLang);
   const [username, setUsername] = useState("");

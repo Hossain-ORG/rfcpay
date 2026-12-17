@@ -21,7 +21,7 @@ const updateSessionSchema = z.object({
       const n = normalizeBdNumber(v);
       if (!n || !isValidBdNumber(n)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           message: "সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।",
         });
         return z.NEVER;
@@ -67,7 +67,7 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
     }
     const updated = await prisma.payment.findUniqueOrThrow({
       where: { id: paymentId },
-      include: { website: { select: { id: true, name: true, domain: true, logoUrl: true, supportNumber: true } } },
+      include: { website: { select: { id: true, name: true, domain: true, logoUrl: true } } },
     });
 
     if (existing.method !== updated.method || existing.senderNumber !== updated.senderNumber) {

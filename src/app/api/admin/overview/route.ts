@@ -8,6 +8,7 @@ import { qrUploadUrl } from "@/lib/payments/config";
 import { BUCKET_FORMAT, DASH_PERIODS, bdDate, periodRange, type DashRow } from "@/lib/payments/dashboard";
 import { expireAllDue } from "@/lib/payments/matcher";
 import { MFS_METHODS } from "@/lib/payments/parser";
+import { paymentSearch, smsSearch } from "@/lib/payments/search";
 import {
   serializePayment,
   serializeSmsLog,
@@ -26,8 +27,17 @@ const querySchema = z.object({
   websiteId: z.string().trim().min(1).max(64).optional(),
   period: z.enum(DASH_PERIODS).default("month"),
   date: z.string().max(10).optional(),
-  limit: z.coerce.number().int().min(1).max(200).default(60),
+  /** Search text and page of the payment list and of the SMS list. */
+  q: z.string().max(100).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  smsQ: z.string().max(100).optional(),
+  smsPage: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(200).default(10),
 });
+
+/** `skip` for a page. A page past the end (the list got shorter) becomes the last one. */
+const skipTo = (page: number, limit: number, total: number) =>
+  (Math.min(page, Math.max(1, Math.ceil(total / limit))) - 1) * limit;
 
 export async function GET(req: Request) {
   try {
@@ -39,15 +49,17 @@ export async function GET(req: Request) {
       status: q.paymentStatus,
       method: q.method,
       websiteId: q.websiteId,
+      ...paymentSearch(q.q),
     };
     const smsWhere: Prisma.SmsLogWhereInput = {
       status: q.smsStatus,
       method: q.method,
+      ...smsSearch(q.smsQ),
     };
 
     const startOfToday = periodRange("day", bdDate())!.from;
 
-    // Dashboard figures are aggregated here: the lists above are filtered and capped at `limit` rows.
+    // Dashboard figures are aggregated here: the lists above are filtered and hold one page.
     const range = periodRange(q.period, q.date ?? bdDate().slice(0, { day: 10, month: 7, year: 4, all: 10 }[q.period]));
     if (!range) return NextResponse.json({ error: "Invalid date for this period." }, { status: 400 });
     const inRange = range.from ? { createdAt: { gte: range.from, lt: range.to } } : {};
@@ -55,6 +67,11 @@ export async function GET(req: Request) {
       range.from && range.to
         ? Prisma.sql`WHERE "createdAt" >= CAST(${range.from.toISOString()}::text AS timestamp) AND "createdAt" < CAST(${range.to.toISOString()}::text AS timestamp)`
         : Prisma.empty;
+
+    const [paymentsTotal, smsTotal] = await Promise.all([
+      prisma.payment.count({ where: paymentWhere }),
+      prisma.smsLog.count({ where: smsWhere }),
+    ]);
 
     const [
       payments,
@@ -72,14 +89,21 @@ export async function GET(req: Request) {
       recentSms,
       qrImages,
       brand,
+      nextExpiry,
     ] = await Promise.all([
       prisma.payment.findMany({
         where: paymentWhere,
-        orderBy: { createdAt: "desc" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        skip: skipTo(q.page, q.limit, paymentsTotal),
         take: q.limit,
-        include: { website: { select: { id: true, name: true, domain: true, logoUrl: true, supportNumber: true } } },
+        include: { website: { select: { id: true, name: true, domain: true, logoUrl: true } } },
       }),
-      prisma.smsLog.findMany({ where: smsWhere, orderBy: { createdAt: "desc" }, take: q.limit }),
+      prisma.smsLog.findMany({
+        where: smsWhere,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        skip: skipTo(q.smsPage, q.limit, smsTotal),
+        take: q.limit,
+      }),
       prisma.website.findMany({
         orderBy: { createdAt: "desc" },
         include: { _count: { select: { payments: true, wallets: true } } },
@@ -116,11 +140,12 @@ export async function GET(req: Request) {
         where: inRange,
         orderBy: { createdAt: "desc" },
         take: 5,
-        include: { website: { select: { id: true, name: true, domain: true, logoUrl: true, supportNumber: true } } },
+        include: { website: { select: { id: true, name: true, domain: true, logoUrl: true } } },
       }),
       prisma.smsLog.findMany({ where: inRange, orderBy: { createdAt: "desc" }, take: 5 }),
       prisma.qrImage.findMany({ select: { id: true, method: true, number: true } }),
       checkoutBrand(null),
+      prisma.payment.aggregate({ where: { status: "PENDING" }, _min: { expiresAt: true } }),
     ]);
 
     // A website without its own logo shows the general one, the same as on its checkout page.
@@ -146,7 +171,10 @@ export async function GET(req: Request) {
     return NextResponse.json(
       {
         payments: payments.map(paymentRow),
+        paymentsTotal,
         smsLogs: smsLogs.map(serializeSmsLog),
+        smsTotal,
+        nextExpiryAt: nextExpiry._min.expiresAt?.toISOString() ?? null,
         websites: websites.map(serializeWebsite),
         wallets: wallets.map((w) => {
           const qrId = qrIds.get(`${w.method}:${w.number}`);

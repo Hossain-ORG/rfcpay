@@ -11,13 +11,15 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { BrandSettings } from "@/lib/payments/brand";
 import { brandSchema, extractFieldErrors, type BrandInput } from "@/lib/payments/validation";
 
-const EMPTY: BrandInput = { brandName: "", supportPhone: "", supportWhatsapp: "", supportTelegram: "" };
+const EMPTY: BrandInput = { brandName: "", supportPhone: "", supportWhatsapp: "", supportTelegram: "", supportEmail: "", supportMessenger: "" };
 
 const ERROR_BN: Record<keyof BrandInput, string> = {
   brandName: "নাম দিন (সর্বোচ্চ ৬০ অক্ষর)",
   supportPhone: "সঠিক ফোন নম্বর দিন",
   supportWhatsapp: "সঠিক WhatsApp নম্বর দিন",
   supportTelegram: "Telegram ইউজারনেম (যেমন @rfcpay) বা নম্বর দিন",
+  supportEmail: "সঠিক ইমেইল দিন (যেমন support@mystore.com)",
+  supportMessenger: "Facebook পেজের লিংক বা ইউজারনেম দিন",
 };
 
 /** Name, logo and support contacts that customers see on the checkout page. */
@@ -177,13 +179,15 @@ export function BrandSettingsCard({ lang }: { lang: "en" | "bn" }) {
             {field("supportPhone", t("ফোন নম্বর", "Phone number"), "01XXXXXXXXX")}
             {field("supportWhatsapp", "WhatsApp", "01XXXXXXXXX")}
             {field("supportTelegram", "Telegram", "@username")}
+            {field("supportEmail", t("ইমেইল", "Email"), "support@mystore.com")}
+            {field("supportMessenger", "Messenger", "facebook.com/mystore")}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-muted-foreground">
               {t(
-                "API Key-তে কোনো ওয়েবসাইটের আলাদা নাম, লোগো বা নম্বর দেওয়া থাকলে সেই সাইটের অর্ডারে ওগুলোই দেখাবে।",
-                "If an API key has its own name, logo or number, orders from that website show those instead.",
+                "API Key-তে কোনো ওয়েবসাইটের আলাদা নাম, লোগো বা সাপোর্ট দেওয়া থাকলে সেই সাইটের অর্ডারে ওগুলোই দেখাবে।",
+                "If an API key has its own name, logo or support contacts, orders from that website show those instead.",
               )}
             </p>
             <Button type="submit" disabled={busy !== null} loading={busy === "save"}>
