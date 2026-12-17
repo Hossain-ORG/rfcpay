@@ -1,43 +1,51 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, Check, Copy, Headphones, Languages, LayoutGrid, Phone, Smartphone } from "lucide-react";
+import { AlertCircle, ArrowLeft, Check, Clock, Copy, Languages, QrCode, Smartphone, TimerOff } from "lucide-react";
 import { toast } from "sonner";
-import { z } from "zod";
 import { ProviderLogo } from "@/components/ProviderLogo";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { SupportLinks } from "@/components/SupportLinks";
+import type { CheckoutBrand } from "@/lib/payments/brand";
 import { isValidBdNumber, normalizeBdNumber, type MfsMethod } from "@/lib/payments/parser";
 import type { PaymentDTO } from "@/lib/payments/serialize";
 import type { PaymentStatusEvent } from "@/lib/realtime/bus";
-import { extractFieldErrors, verifyPaymentSchema } from "@/lib/payments/validation";
+import { verifyPaymentSchema } from "@/lib/payments/validation";
+import { fmtDigits, toEnglishDigits } from "@/lib/utils";
 
-const LABEL: Record<MfsMethod, string> = { bkash: "bKash", nagad: "Nagad", rocket: "Rocket" };
+const LABEL: Record<"bn" | "en", Record<MfsMethod, string>> = {
+  bn: { bkash: "বিকাশ", nagad: "নগদ", rocket: "রকেট" },
+  en: { bkash: "bKash", nagad: "Nagad", rocket: "Rocket" },
+};
+const TRX_EXAMPLE: Record<MfsMethod, string> = { bkash: "8N70A2M4RB", nagad: "7ABC12D3", rocket: "1234567890" };
 const METHODS: MfsMethod[] = ["bkash", "rocket", "nagad"];
 const EXPIRY_RETRY_MS = 5000;
 const RETURN_AFTER_S = 5;
+
+const VERIFY_ERROR_BN: Record<string, string> = {
+  TRX_NOT_FOUND: "এই আইডির SMS এখনো আমাদের কাছে আসেনি। একটু পর আবার চেষ্টা করুন।",
+  TRX_ALREADY_USED: "এই ট্রানজেকশন আইডি আগেই অন্য অর্ডারে ব্যবহার হয়েছে।",
+  AMOUNT_MISMATCH: "এই লেনদেনের টাকার পরিমাণ অর্ডারের সাথে মেলেনি। সাপোর্টে যোগাযোগ করুন।",
+  METHOD_MISMATCH: "এই আইডিটি অন্য মাধ্যমের লেনদেনের। সঠিক মাধ্যম বেছে নিন।",
+  SENDER_MISMATCH: "আপনার দেওয়া নম্বর থেকে এই টাকা পাঠানো হয়নি। আগের ধাপে গিয়ে নম্বরটি ঠিক করুন।",
+  TRX_TOO_OLD: "এই লেনদেনটি অনেক পুরোনো। সাপোর্টে যোগাযোগ করুন।",
+  RATE_LIMITED: "অনেকবার চেষ্টা করা হয়েছে। এক মিনিট পর আবার চেষ্টা করুন।",
+};
 
 type Status = PaymentDTO["status"];
 type Step = "method" | "sender" | "send_money" | "trx_verify";
 type Lang = "bn" | "en";
 
-const senderStepSchema = z.object({
-  senderNumber: z
-    .string()
-    .trim()
-    .transform((v, ctx) => {
-      const n = normalizeBdNumber(v);
-      if (!n || !isValidBdNumber(n)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: "সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)",
-        });
-        return z.NEVER;
-      }
-      return n;
-    }),
-});
+/** Says what is wrong with the typed number, not just that it is wrong. */
+function senderProblem(value: string, lang: Lang): string {
+  const n = value.replace(/\D/g, "").length;
+  if (n === 0) return lang === "bn" ? "আপনার মোবাইল নম্বরটি লিখুন।" : "Type your mobile number.";
+  if (n !== 11) {
+    return lang === "bn"
+      ? `আপনি ${fmtDigits(n, lang)}টি সংখ্যা লিখেছেন, মোট ১১টি লাগবে।`
+      : `You typed ${n} digits. It must have 11.`;
+  }
+  return lang === "bn" ? "নম্বরটির শুরু ০১৩ থেকে ০১৯-এর মধ্যে হতে হবে।" : "It must start with 013 to 019.";
+}
 
 /** Receiver number ("" = not set up) and QR image for each provider. */
 export type PayChannels = Record<MfsMethod, { receiver: string; qr: string | null }>;
@@ -45,6 +53,7 @@ export type PayChannels = Record<MfsMethod, { receiver: string; qr: string | nul
 interface Props {
   initial: PaymentDTO;
   channels: PayChannels;
+  brand: CheckoutBrand;
 }
 
 /** The status here is only a hint for the shop's page; the shop must trust its webhook or the status API. */
@@ -57,24 +66,62 @@ function returnLink(p: PaymentDTO, status: "paid" | "expired" | "cancelled"): st
   return url.toString();
 }
 
-function ReturnButton({ href, label }: { href: string; label: string }) {
+const two = (n: number) => String(n).padStart(2, "0");
+
+function fmtCountdown(ms: number, lang: Lang) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor(s / 60) % 60;
+  return fmtDigits(h > 0 ? `${h}:${two(m)}:${two(s % 60)}` : `${two(m)}:${two(s % 60)}`, lang);
+}
+
+const MONTHS: Record<Lang, string[]> = {
+  bn: ["জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই", "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর", "ডিসেম্বর"],
+  en: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+};
+
+/** Bangladesh time (UTC+6, no DST). Built by hand because server and browser locale data can differ. */
+function fmtDateTime(iso: string, lang: Lang) {
+  const d = new Date(new Date(iso).getTime() + 6 * 3600_000);
+  const h = d.getUTCHours();
+  const time = `${h % 12 || 12}:${two(d.getUTCMinutes())} ${h < 12 ? "AM" : "PM"}`;
+  return fmtDigits(`${d.getUTCDate()} ${MONTHS[lang][d.getUTCMonth()]} ${d.getUTCFullYear()}, ${time}`, lang);
+}
+
+function ErrorBox({ title, text, tone = "error" }: { title: string; text: string; tone?: "error" | "wait" }) {
   return (
-    <a
-      href={href}
-      className="ck-primary-btn"
-      style={{ display: "block", textAlign: "center", marginTop: 16, textDecoration: "none" }}
-    >
-      {label}
-    </a>
+    <div className={`ck-error ${tone}`} role="alert">
+      {tone === "wait" ? <Clock size={20} /> : <AlertCircle size={20} />}
+      <div>
+        <b>{title}</b>
+        <div>{text}</div>
+      </div>
+    </div>
   );
 }
 
-function fmtCountdown(ms: number) {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+function SiteLogo({ brand, size }: { brand: CheckoutBrand; size: number }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <div className="ck-letter" style={{ width: size, height: size, fontSize: Math.round(size * 0.44) }}>
+        {brand.name.slice(0, 1).toUpperCase()}
+      </div>
+    );
+  }
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={brand.logoUrl}
+      alt={brand.name}
+      className="ck-site-logo"
+      style={{ height: size, minWidth: size, maxWidth: size * 2.4 }}
+      onError={() => setFailed(true)}
+    />
+  );
 }
 
-export default function CheckoutClient({ initial, channels }: Props) {
+export default function CheckoutClient({ initial, channels, brand }: Props) {
   const [lang, setLang] = useState<Lang>("bn");
   const [step, setStep] = useState<Step>("method");
   const [selectedMethod, setSelectedMethod] = useState<MfsMethod>(() =>
@@ -82,7 +129,6 @@ export default function CheckoutClient({ initial, channels }: Props) {
   );
   const [senderNumber, setSenderNumber] = useState(initial.senderNumber || "");
   const [receiverNumber, setReceiverNumber] = useState(channels[initial.method].receiver);
-  const [showSupport, setShowSupport] = useState(false);
   const [showQr, setShowQr] = useState(false);
 
   const [status, setStatus] = useState<Status>(initial.status);
@@ -94,18 +140,22 @@ export default function CheckoutClient({ initial, channels }: Props) {
   const [failedQr, setFailedQr] = useState<string | null>(null);
   const [expiresAtMs, setExpiresAtMs] = useState(() => new Date(initial.expiresAt).getTime());
 
-  const [senderErr, setSenderErr] = useState<string | null>(null);
+  const [senderErr, setSenderErr] = useState(false);
   const [savingSession, setSavingSession] = useState(false);
 
   const [trxInput, setTrxInput] = useState("");
-  const [trxFieldErr, setTrxFieldErr] = useState<string | null>(null);
+  const [trxError, setTrxError] = useState<{ text: string; wait?: boolean } | null>(null);
   const [verifying, setVerifying] = useState(false);
 
   // The server may hand out a different wallet than at page load; only show a QR that matches it.
   const qrImage = channels[selectedMethod].receiver === receiverNumber ? channels[selectedMethod].qr : null;
   const inFlight = useRef(false);
-  const amountText = `${Number(initial.amount)} BDT`;
-  const siteName = initial.websiteName || "RFC Pay";
+  // "10.00" → "10", but "10.50" stays: the customer must send exactly what is owed.
+  const amountToCopy = initial.amount.replace(/\.00$/, "");
+  const amountText = `${amountToCopy} BDT`;
+  const siteName = brand.name;
+  const t = (bn: string, en: string) => (lang === "bn" ? bn : en);
+  const label = LABEL[lang][selectedMethod];
 
   const applyStatus = useCallback((data: PaymentStatusEvent) => {
     setStatus(data.status);
@@ -201,16 +251,12 @@ export default function CheckoutClient({ initial, channels }: Props) {
 
   async function onSubmitSender(e: React.FormEvent) {
     e.preventDefault();
-    const parsed = senderStepSchema.safeParse({ senderNumber });
-    if (!parsed.success) {
-      setSenderErr(
-        lang === "bn"
-          ? parsed.error.issues[0]?.message || "সঠিক নম্বর দিন"
-          : "Enter a valid 11-digit Bangladeshi mobile number (e.g. 017XXXXXXXX).",
-      );
+    const sender = normalizeBdNumber(senderNumber);
+    if (!sender || !isValidBdNumber(sender)) {
+      setSenderErr(true);
       return;
     }
-    setSenderErr(null);
+    setSenderErr(false);
     setSavingSession(true);
     try {
       const res = await fetch(`/api/payments/${initial.id}/session`, {
@@ -218,7 +264,7 @@ export default function CheckoutClient({ initial, channels }: Props) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           method: selectedMethod,
-          senderNumber: parsed.data.senderNumber,
+          senderNumber: sender,
         }),
       });
       const data = await res.json();
@@ -241,14 +287,15 @@ export default function CheckoutClient({ initial, channels }: Props) {
     e.preventDefault();
     const parsed = verifyPaymentSchema.safeParse({ paymentId: initial.id, trxId: trxInput });
     if (!parsed.success) {
-      const errs = extractFieldErrors(parsed.error);
-      setTrxFieldErr(
-        errs.trxId ||
-          (lang === "bn" ? "সঠিক ট্রানজেকশন আইডি দিন" : parsed.error.issues[0]?.message || "Invalid TrxID"),
-      );
+      setTrxError({
+        text: t(
+          "ট্রানজেকশন আইডিতে শুধু ইংরেজি অক্ষর ও সংখ্যা থাকে, মোট ৬ থেকে ২০টি। এখানে টাকার পরিমাণ লিখবেন না।",
+          "A Transaction ID has 6 to 20 letters and digits only. Do not type the amount here.",
+        ),
+      });
       return;
     }
-    setTrxFieldErr(null);
+    setTrxError(null);
     setVerifying(true);
     try {
       const res = await fetch("/api/payments/verify", {
@@ -267,15 +314,7 @@ export default function CheckoutClient({ initial, channels }: Props) {
           data.issues?.[0]?.message ??
           data.error ??
           (lang === "bn" ? "ভেরিফিকেশন ব্যর্থ হয়েছে।" : "Verification failed.");
-        if (data.code === "TRX_NOT_FOUND") {
-          toast.warning(
-            lang === "bn"
-              ? "এই TrxID-এর কনফার্মেশন SMS এখনো আসেনি। কিছুক্ষণ পর আবার চেষ্টা করুন।"
-              : text,
-          );
-        } else {
-          toast.error(text);
-        }
+        setTrxError({ text: (lang === "bn" && VERIFY_ERROR_BN[data.code]) || text, wait: data.code === "TRX_NOT_FOUND" });
         if (data.code === "PAYMENT_EXPIRED" || data.code === "ALREADY_PAID") refresh();
       }
     } catch {
@@ -285,214 +324,146 @@ export default function CheckoutClient({ initial, channels }: Props) {
     }
   }
 
-  const SiteAvatar = ({ size = 40 }: { size?: number }) =>
-    initial.websiteLogoUrl ? (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={initial.websiteLogoUrl}
-        alt={siteName}
-        style={{
-          width: size,
-          height: size,
-          borderRadius: 10,
-          objectFit: "cover",
-          border: "1px solid #e2e8f0",
-          background: "#fff",
-          flexShrink: 0,
-        }}
-      />
-    ) : (
-      <div
-        style={{
-          width: size,
-          height: size,
-          borderRadius: 10,
-          background: "linear-gradient(135deg, #2563eb, #4f46e5)",
-          color: "#fff",
-          display: "grid",
-          placeItems: "center",
-          fontWeight: 800,
-          fontSize: Math.round(size * 0.44),
-          flexShrink: 0,
-        }}
-      >
-        {siteName.slice(0, 1).toUpperCase()}
-      </div>
-    );
+  const theme = `checkout-stage ck-theme-${selectedMethod}`;
+  const support = <SupportLinks brand={brand} lang={lang} />;
 
-  // ── Paid State ──
+  const summary = (rows: [string, React.ReactNode][]) => (
+    <dl className="ck-summary">
+      {rows.map(([k, v]) => (
+        <div key={k}>
+          <dt>{k}</dt>
+          <dd>{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+
+  const timer = (
+    <div className="ck-timer">
+      <Clock size={14} />
+      <span suppressHydrationWarning>
+        {t(`সময় বাকি ${fmtCountdown(remaining, lang)}`, `${fmtCountdown(remaining, lang)} left`)}
+      </span>
+    </div>
+  );
+
+  // ── Paid ──
   if (status === "paid") {
     return (
-      <main className="checkout-stage">
-        <div className="ck-compact-card" style={{ padding: 26 }}>
-          <div className="status-hero">
-            <div className="status-icon ok">✓</div>
-            <h2 style={{ margin: "0 0 6px" }}>{lang === "bn" ? "পেমেন্ট সফল হয়েছে!" : "Payment Received!"}</h2>
-            <p className="muted" style={{ margin: 0 }}>
-              {lang === "bn"
-                ? "আপনার পেমেন্ট স্বয়ংক্রিয়ভাবে ভেরিফাই হয়েছে।"
-                : "Thank you! Your payment has been verified."}
-            </p>
+      <main className={theme}>
+        <div className="ck-compact-card ck-result">
+          <div className="ck-result-head ok">
+            <div className="ck-success-icon">
+              <Check size={44} strokeWidth={3} />
+            </div>
+            <h1>{t("পেমেন্ট সফল হয়েছে!", "Payment successful!")}</h1>
+            <p>{t("ধন্যবাদ! আপনার টাকা আমরা পেয়েছি।", "Thank you! We have received your money.")}</p>
+            <div className="ck-result-amount">{amountText}</div>
           </div>
-          <div className="amount-box" style={{ marginTop: 16 }}>
-            <div className="kv"><span className="k">{lang === "bn" ? "মার্চেন্ট" : "Merchant"}</span><span className="v">{siteName}</span></div>
-            <div className="kv"><span className="k">{lang === "bn" ? "পরিমাণ" : "Amount"}</span><span className="v">{amountText}</span></div>
-            <div className="kv"><span className="k">TrxID</span><span className="v">{trxId}</span></div>
-            <div className="kv"><span className="k">{lang === "bn" ? "সময়" : "Paid at"}</span><span className="v">{paidAt ? new Date(paidAt).toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }) : "—"}</span></div>
+          <div className="ck-body">
+            {summary([
+              [
+                t("মার্চেন্ট", "Merchant"),
+                <span key="merchant" className="ck-inline">
+                  <SiteLogo brand={brand} size={24} />
+                  {siteName}
+                </span>,
+              ],
+              [t("অর্ডার আইডি", "Order ID"), initial.orderId],
+              [
+                t("ট্রানজেকশন আইডি", "Transaction ID"),
+                <button key="trx" type="button" className="ck-inline ck-copy-inline" onClick={() => copy(trxId ?? "", "trx")}>
+                  {trxId}
+                  {copied === "trx" ? <Check size={15} /> : <Copy size={15} />}
+                </button>,
+              ],
+              [t("সময়", "Time"), paidAt ? fmtDateTime(paidAt, lang) : "—"],
+            ])}
+            {paidUrl && (
+              <a href={paidUrl} className="ck-primary-btn">
+                {autoReturn && returnIn > 0 ? `${returnLabel} (${fmtDigits(returnIn, lang)})` : returnLabel}
+              </a>
+            )}
           </div>
-          {paidUrl && <ReturnButton href={paidUrl} label={autoReturn && returnIn > 0 ? `${returnLabel} (${returnIn})` : returnLabel} />}
         </div>
+        {support}
       </main>
     );
   }
 
-  // ── Expired State ──
+  // ── Expired ──
   if (status === "expired") {
     return (
-      <main className="checkout-stage">
-        <div className="ck-compact-card" style={{ padding: 26 }}>
-          <div className="status-hero">
-            <div className="status-icon expired">⌛</div>
-            <h2 style={{ margin: "0 0 6px" }}>{lang === "bn" ? "পেমেন্টের সময় শেষ হয়ে গেছে" : "Payment Session Expired"}</h2>
-            <p className="muted" style={{ margin: 0 }}>
-              {lang === "bn"
-                ? "এই পেমেন্ট লিংকটির মেয়াদ শেষ। টাকা পাঠিয়ে থাকলে TrxID সংরক্ষণ করে সাপোর্টে যোগাযোগ করুন।"
-                : "This checkout session is no longer active. If you already sent money, keep your TrxID and contact support."}
+      <main className={theme}>
+        <div className="ck-compact-card ck-result">
+          <div className="ck-result-head expired">
+            <div className="ck-success-icon">
+              <TimerOff size={38} strokeWidth={2.2} />
+            </div>
+            <h1>{t("পেমেন্টের সময় শেষ", "Payment time is over")}</h1>
+            <p>
+              {t(
+                "এখন আর টাকা পাঠাবেন না। আগেই পাঠিয়ে থাকলে ট্রানজেকশন আইডিসহ সাপোর্টে যোগাযোগ করুন।",
+                "Please do not send money now. If you already did, contact support with your Transaction ID.",
+              )}
             </p>
           </div>
-          {initial.websiteSupportNumber && (
-            <div className="alert warn" style={{ textAlign: "center", marginTop: 16 }}>
-              {lang === "bn" ? "সাপোর্ট নম্বর:" : "Support:"} <b className="mono">{initial.websiteSupportNumber}</b>
-            </div>
-          )}
-          {initial.returnUrl && <ReturnButton href={returnLink(initial, "expired")!} label={returnLabel} />}
+          <div className="ck-body">
+            {summary([
+              [t("মার্চেন্ট", "Merchant"), siteName],
+              [t("অর্ডার আইডি", "Order ID"), initial.orderId],
+              [t("পরিমাণ", "Amount"), amountText],
+            ])}
+            {initial.returnUrl && (
+              <a href={returnLink(initial, "expired")!} className="ck-primary-btn">
+                {returnLabel}
+              </a>
+            )}
+          </div>
         </div>
+        {support}
       </main>
     );
   }
 
-  // ── Step 1: 2-Column Method Selection (Image 1) ──
+  // ── Step 1: choose a method ──
   if (step === "method") {
     return (
-      <main className="checkout-stage">
+      <main className={theme}>
         <div className="ck-split-card">
-          {/* Left Panel */}
           <div className="ck-left">
             <div>
-              <div className="row between" style={{ alignItems: "flex-start", gap: 10 }}>
-                <div className="row" style={{ gap: 12, flexWrap: "nowrap" }}>
-                  <SiteAvatar size={42} />
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 15.5, color: "#0f172a" }}>{siteName}</div>
-                    <div className="muted small mono" style={{ fontSize: 11.5 }}>
-                      ID: {initial.orderId}
-                    </div>
-                    <div className="muted small" style={{ fontSize: 11.5 }} suppressHydrationWarning>
-                      {lang === "bn"
-                        ? `${fmtCountdown(remaining)} পর মেয়াদ শেষ হবে`
-                        : `Expires in ${fmtCountdown(remaining)}`}
-                    </div>
-                  </div>
-                </div>
-                <div style={{ fontWeight: 800, fontSize: 17, color: "#0f172a", whiteSpace: "nowrap" }}>
-                  {amountText}
+              <div className="ck-merchant">
+                <SiteLogo brand={brand} size={46} />
+                <div>
+                  <span>{t("পেমেন্ট গ্রহণকারী", "Paying to")}</span>
+                  <b>{siteName}</b>
                 </div>
               </div>
 
-              <div style={{ marginTop: 22, borderTop: "1px solid #f1f5f9", paddingTop: 12 }}>
-                <div className="kv" style={{ borderBottom: "1px solid #f1f5f9" }}>
-                  <span className="k">{lang === "bn" ? "মূল পরিমাণ" : "Subtotal"}</span>
-                  <span style={{ fontWeight: 600, fontSize: 14 }}>{amountText}</span>
-                </div>
-                <div className="kv" style={{ borderBottom: "1px solid #f1f5f9" }}>
-                  <span className="k">{lang === "bn" ? "মোট" : "Total"}</span>
-                  <span style={{ fontWeight: 700, fontSize: 14 }}>{amountText}</span>
-                </div>
+              <div className="ck-total">
+                <span>{t("মোট দিতে হবে", "Total to pay")}</span>
+                <strong>{amountText}</strong>
+                {timer}
               </div>
 
-              <div style={{ marginTop: 18 }}>
-                <div className="muted small" style={{ marginBottom: 8 }}>
-                  {lang === "bn" ? "গ্রাহকের তথ্য" : "Customer Info"}
-                </div>
-                {initial.customerName && (
-                  <div className="row between" style={{ marginBottom: 6, fontSize: 13.5 }}>
-                    <span className="muted">{lang === "bn" ? "নাম" : "Name"}</span>
-                    <span style={{ fontWeight: 600 }}>{initial.customerName}</span>
-                  </div>
-                )}
-                <div className="row between" style={{ fontSize: 13.5 }}>
-                  <span className="muted">{lang === "bn" ? "নম্বর" : "Sender"}</span>
-                  <span className="mono" style={{ fontWeight: 600 }}>{senderNumber || initial.senderNumber}</span>
-                </div>
-              </div>
+              {summary([
+                [t("অর্ডার আইডি", "Order ID"), initial.orderId],
+                ...(initial.customerName ? [[t("নাম", "Name"), initial.customerName] as [string, string]] : []),
+                [t("আপনার নম্বর", "Your number"), senderNumber || initial.senderNumber],
+              ])}
             </div>
 
-            <div style={{ marginTop: 24 }}>
-              {showSupport && (
-                <div className="amount-box" style={{ marginBottom: 12, padding: "10px 12px" }}>
-                  <div className="small" style={{ fontWeight: 700 }}>
-                    {lang === "bn" ? "মার্চেন্ট সাপোর্ট" : "Merchant Support"}
-                  </div>
-                  <div className="row between" style={{ marginTop: 4 }}>
-                    <span className="mono small">{initial.websiteSupportNumber || "Not configured"}</span>
-                    {initial.websiteSupportNumber && (
-                      <div className="row" style={{ gap: 6 }}>
-                        <button
-                          type="button"
-                          className="small secondary"
-                          onClick={() => copy(initial.websiteSupportNumber!, "sup")}
-                        >
-                          {copied === "sup" ? "✓" : lang === "bn" ? "কপি" : "Copy"}
-                        </button>
-                        <a className="btn small" href={`tel:${initial.websiteSupportNumber}`}>
-                          {lang === "bn" ? "কল" : "Call"}
-                        </a>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              <div className="row between" style={{ paddingTop: 10 }}>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="text-slate-500"
-                  onClick={() => setShowSupport((v) => !v)}
-                >
-                  <Headphones className="h-4 w-4" />
-                  {lang === "bn" ? "সাপোর্ট" : "Support"}
-                </Button>
-                <button
-                  type="button"
-                  aria-pressed="true"
-                  className="flex items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-[#0a7cff] to-[#0b35c8] px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-all hover:opacity-95"
-                  onClick={() => setLang((l) => (l === "bn" ? "en" : "bn"))}
-                >
-                  <Languages className="h-3.5 w-3.5 opacity-80" />
-                  <span>{lang === "bn" ? "বাংলা" : "English"}</span>
-                </button>
-              </div>
-            </div>
+            {support}
           </div>
 
-          {/* Right Panel */}
           <div className="ck-right">
-            <h2 style={{ margin: "0 0 14px", fontSize: 18, fontWeight: 800 }}>
-              {lang === "bn" ? "পেমেন্ট পদ্ধতি" : "Payment Method"}
-            </h2>
-
-            <div className="row" style={{ gap: 8 }}>
-              <button type="button" className="ck-tab-btn active">
-                <LayoutGrid className="h-4 w-4" />
-                {lang === "bn" ? "সব পদ্ধতি" : "All Methods"}
-              </button>
-              <button type="button" className="ck-tab-btn">
-                <Smartphone className="h-4 w-4" />
-                {lang === "bn" ? "মোবাইল ব্যাংকিং" : "Mobile Banking"}
-              </button>
-            </div>
+            <button type="button" className="ck-lang" onClick={() => setLang((l) => (l === "bn" ? "en" : "bn"))}>
+              <Languages size={15} />
+              {lang === "bn" ? "English" : "বাংলা"}
+            </button>
+            <h2>{t("পেমেন্ট পদ্ধতি", "Payment method")}</h2>
+            <p className="ck-sub">{t("যেটা দিয়ে টাকা পাঠাবেন সেটা বেছে নিন।", "Choose how you will send the money.")}</p>
 
             <div className="ck-method-grid">
               {METHODS.map((m) => (
@@ -500,312 +471,252 @@ export default function CheckoutClient({ initial, channels }: Props) {
                   key={m}
                   type="button"
                   disabled={!channels[m].receiver}
-                  style={channels[m].receiver ? undefined : { opacity: 0.4, cursor: "not-allowed" }}
-                  className={`ck-method-card ${selectedMethod === m ? "selected" : ""}`}
+                  aria-pressed={selectedMethod === m}
+                  className={`ck-method-card ck-theme-${m} ${selectedMethod === m ? "selected" : ""}`}
                   onClick={() => setSelectedMethod(m)}
                 >
-                  <div className="ck-method-card-top" style={{ padding: "14px 8px", minHeight: 68 }}>
-                    <ProviderLogo method={m} size={34} />
-                  </div>
-                  <div className="ck-method-card-foot">{LABEL[m]} Personal</div>
+                  {selectedMethod === m && (
+                    <span className="ck-method-check">
+                      <Check size={13} strokeWidth={3.5} />
+                    </span>
+                  )}
+                  <span className="ck-method-logo">
+                    <ProviderLogo method={m} size={44} />
+                  </span>
+                  <span className="ck-method-name">{channels[m].receiver ? LABEL[lang][m] : t("বন্ধ আছে", "Unavailable")}</span>
                 </button>
               ))}
             </div>
 
-            <div style={{ marginTop: 22 }}>
-              <button
-                type="button"
-                className="ck-primary-btn"
-                disabled={!channels[selectedMethod].receiver}
-                onClick={() => setStep("sender")}
-              >
-                {lang === "bn" ? `${amountText} পেমেন্ট করুন` : `Pay ${amountText}`}
-              </button>
-            </div>
-
-            <div style={{ textAlign: "center", marginTop: 14 }}>
-              <a
-                href={returnLink(initial, "cancelled") ?? "#cancel"}
-                onClick={(e) => {
-                  if (initial.returnUrl) return;
-                  e.preventDefault();
-                  window.history.back();
-                }}
-                className="muted small"
-                style={{ textDecoration: "underline" }}
-              >
-                {lang === "bn" ? "বাতিল করে মার্চেন্টে ফিরে যান" : "Cancel and return to merchant"}
-              </a>
-            </div>
-          </div>
-        </div>
-      </main>
-    );
-  }
-
-  // Shared Compact Header for Steps 2, 3, 4
-  const compactHeader = (backTo: Step) => (
-    <>
-      <div className="ck-compact-head">
-        <div className="row" style={{ gap: 10, flexWrap: "nowrap" }}>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8 text-slate-600"
-            onClick={() => setStep(backTo)}
-            aria-label="Back"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </Button>
-          <SiteAvatar size={34} />
-          <div>
-            <div className="muted" style={{ fontSize: 11 }}>{lang === "bn" ? "পেমেন্ট গ্রহণকারী" : "Paying to"}</div>
-            <div style={{ fontWeight: 700, fontSize: 14, lineHeight: 1.2 }}>{siteName}</div>
-          </div>
-        </div>
-        <div style={{ textAlign: "right" }}>
-          <div className="muted" style={{ fontSize: 11 }}>{lang === "bn" ? "মোট দিতে হবে" : "Total"}</div>
-          <div style={{ fontWeight: 800, fontSize: 15 }}>{amountText}</div>
-        </div>
-      </div>
-      <div className="ck-provider-bar">
-        <ProviderLogo method={selectedMethod} size={24} />
-      </div>
-    </>
-  );
-
-  // ── Step 2: Sender Number Input (Image 2) ──
-  if (step === "sender") {
-    return (
-      <main className="checkout-stage">
-        <div className="ck-compact-card">
-          {compactHeader("method")}
-
-          <form onSubmit={onSubmitSender} noValidate>
-            <div className={`ck-brand-banner ${selectedMethod}`}>
-              <div style={{ fontWeight: 700, fontSize: 15, lineHeight: 1.45 }}>
-                {lang === "bn"
-                  ? `যে ${LABEL[selectedMethod]} নম্বর থেকে টাকা পাঠাবেন, সেই নম্বরটি এখানে লিখুন।`
-                  : `Enter the ${LABEL[selectedMethod]} number you will send money from.`}
-              </div>
-              <input
-                className="ck-banner-input mono"
-                value={senderNumber}
-                onChange={(e) => {
-                  setSenderNumber(e.target.value);
-                  if (senderErr) setSenderErr(null);
-                }}
-                placeholder={lang === "bn" ? "যেমন: 01 xxxxxxxxx" : "e.g. 017XXXXXXXX"}
-                inputMode="tel"
-              />
-              {senderErr && (
-                <div style={{ marginTop: 8, fontSize: 12.5, fontWeight: 600, background: "rgba(0,0,0,0.22)", padding: "6px 10px", borderRadius: 8 }}>
-                  {senderErr}
-                </div>
-              )}
-            </div>
-
-            <div className="row" style={{ padding: "16px 20px", gap: 12 }}>
-              <Button
-                type="button"
-                variant="secondary"
-                className="h-11 flex-1 bg-slate-200 text-slate-700 hover:bg-slate-300"
-                onClick={() => setStep("method")}
-              >
-                {lang === "bn" ? "বাতিল" : "Cancel"}
-              </Button>
-              <Button
-                type="submit"
-                loading={savingSession}
-                className="h-11 flex-1"
-              >
-                {lang === "bn" ? "জমা দিন" : "Continue"}
-              </Button>
-            </div>
-          </form>
-        </div>
-      </main>
-    );
-  }
-
-  // Shared Instruction & Copy Card for Steps 3 & 4
-  const sendMoneyDetails = (
-    <>
-      <div className="ck-hint-box">
-        {lang === "bn" ? (
-          <>
-            <b>{LABEL[selectedMethod]}</b> অ্যাপ খুলুন,{" "}
-            <span style={{ color: "#2563eb", fontWeight: 700 }}>Send Money</span> বেছে নিন, তারপর ঠিক{" "}
-            <span style={{ color: "#2563eb", fontWeight: 700 }}>{amountText}</span> পাঠান।
-          </>
-        ) : (
-          <>
-            Open your <b>{LABEL[selectedMethod]}</b> app, choose{" "}
-            <span style={{ color: "#2563eb", fontWeight: 700 }}>Send Money</span>, and send exactly{" "}
-            <span style={{ color: "#2563eb", fontWeight: 700 }}>{amountText}</span>.
-          </>
-        )}
-      </div>
-
-      <div className="ck-copy-card">
-        <div className="ck-copy-row">
-          <div>
-            <div style={{ fontSize: 11, fontWeight: 700, color: "#64748b" }}>
-              <span style={{ color: "#2563eb" }}>SEND MONEY</span>{" "}
-              {lang === "bn" ? "করুন এই নম্বরে" : "TO THIS NUMBER"}
-            </div>
-            <div className="mono" style={{ fontSize: 17, fontWeight: 800, marginTop: 2 }}>
-              {receiverNumber || "Not configured"}
-            </div>
-          </div>
-          {receiverNumber && (
-            <button type="button" className="ck-copy-btn" onClick={() => copy(receiverNumber, "num")}>
-              {copied === "num" ? (lang === "bn" ? "কপি হয়েছে ✓" : "Copied ✓") : lang === "bn" ? "কপি" : "Copy"}
+            <button
+              type="button"
+              className="ck-primary-btn"
+              disabled={!channels[selectedMethod].receiver}
+              onClick={() => setStep("sender")}
+            >
+              {t(`${amountText} পেমেন্ট করুন`, `Pay ${amountText}`)}
             </button>
-          )}
-        </div>
 
-        <div className="ck-copy-row">
-          <div>
-            <div style={{ fontSize: 11, fontWeight: 600, color: "#64748b" }}>
-              {lang === "bn" ? "ঠিক এই পরিমাণ পাঠান" : "SEND EXACT AMOUNT"}
-            </div>
-            <div className="mono" style={{ fontSize: 17, fontWeight: 800, color: "#2563eb", marginTop: 2 }}>
-              {amountText}
-            </div>
-          </div>
-          <button type="button" className="ck-copy-btn" onClick={() => copy(initial.amount, "amt")}>
-            {copied === "amt" ? (lang === "bn" ? "কপি হয়েছে ✓" : "Copied ✓") : lang === "bn" ? "কপি" : "Copy"}
-          </button>
-        </div>
-      </div>
-
-      {qrImage && failedQr !== qrImage && (
-        <div style={{ marginTop: 10, textAlign: "center" }}>
-          <button
-            type="button"
-            className="secondary small"
-            style={{ border: "none", boxShadow: "none", color: "#2563eb" }}
-            onClick={() => setShowQr((v) => !v)}
-          >
-            {showQr ? (lang === "bn" ? "QR কোড লুকান" : "Hide QR") : lang === "bn" ? "QR কোড দেখুন" : "Show QR Code"}
-          </button>
-          {showQr && (
-            <div className="qr-box" style={{ marginTop: 8 }}>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={qrImage} alt={`${LABEL[selectedMethod]} QR`} onError={() => setFailedQr(qrImage)} />
-            </div>
-          )}
-        </div>
-      )}
-    </>
-  );
-
-  // ── Step 3: Send Money & Live Polling (Image 3) ──
-  if (step === "send_money") {
-    return (
-      <main className="checkout-stage">
-        <div className="ck-compact-card">
-          {compactHeader("sender")}
-          <div style={{ padding: "18px 20px 22px" }}>
-            {sendMoneyDetails}
-
-            <div className="ck-waiting-pill">
-              <span className="row" style={{ gap: 8 }}>
-                <span className="pulse" style={{ background: "#2563eb" }} />
-                <span>{lang === "bn" ? "আপনার পেমেন্টের জন্য অপেক্ষা করছি..." : "Waiting for your payment..."}</span>
-              </span>
-              <span className="muted small" style={{ color: "#64748b" }} suppressHydrationWarning>
-                {fmtCountdown(remaining)} {lang === "bn" ? "বাকি" : "left"}
-              </span>
-            </div>
-
-            <div style={{ textAlign: "center", marginTop: 14, fontSize: 12.5, color: "#64748b", lineHeight: 1.7 }}>
-              <div>
-                {lang === "bn"
-                  ? "অনুগ্রহ করে অপেক্ষা করুন। পেমেন্ট স্বয়ংক্রিয়ভাবে ভেরিফাই হবে।"
-                  : "Please wait. Payment will be verified automatically."}
-              </div>
-              <div>
-                {lang === "bn" ? "ভেরিফাই হতে বেশি সময় নিচ্ছে?" : "Taking too long?"}{" "}
-                <a
-                  href="#verify"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    setStep("trx_verify");
-                  }}
-                  style={{ color: "#2563eb", fontWeight: 600, textDecoration: "underline" }}
-                >
-                  {lang === "bn"
-                    ? `${LABEL[selectedMethod]} Transaction ID সাবমিট করুন`
-                    : `Submit ${LABEL[selectedMethod]} Transaction ID`}
-                </a>
-              </div>
-            </div>
-          </div>
-        </div>
-      </main>
-    );
-  }
-
-  // ── Step 4: Quick Verify with Transaction ID (Image 4) ──
-  return (
-    <main className="checkout-stage">
-      <div className="ck-compact-card">
-        {compactHeader("send_money")}
-        <div style={{ padding: "18px 20px 22px" }}>
-          {sendMoneyDetails}
-
-          <form onSubmit={onVerify} style={{ marginTop: 16 }} noValidate>
-            <Label htmlFor="trx-id-input" className="mb-1.5 block text-[13.5px] font-bold">
-              {lang === "bn" ? "ট্রানজেকশন আইডি দিন" : "Enter Transaction ID"}{" "}
-              <span className="text-red-600">*</span>
-            </Label>
-            <Input
-              id="trx-id-input"
-              value={trxInput}
-              onChange={(e) => {
-                setTrxInput(e.target.value.toUpperCase());
-                if (trxFieldErr) setTrxFieldErr(null);
-              }}
-              placeholder={lang === "bn" ? "যেমন: 8N70O2M4RB" : "e.g. 8N70O2M4RB"}
-              className={`mono h-11 rounded-xl px-3.5 ${trxFieldErr ? "input-invalid" : "border-blue-400 focus-visible:ring-blue-500"}`}
-              maxLength={20}
-              autoComplete="off"
-            />
-            {trxFieldErr && <div className="field-error">{trxFieldErr}</div>}
-
-            <Button
-              type="submit"
-              className="mt-3 h-11 w-full rounded-xl text-[15px] font-bold"
-              loading={verifying}
-            >
-              {verifying
-                ? lang === "bn"
-                  ? "যাচাই করা হচ্ছে..."
-                  : "Verifying..."
-                : lang === "bn"
-                  ? "জমা দিন"
-                  : "Submit"}
-            </Button>
-          </form>
-
-          <div style={{ textAlign: "center", marginTop: 14, fontSize: 12.5, color: "#64748b" }}>
-            {lang === "bn" ? "স্বয়ংক্রিয় যাচাইয়ের জন্য অপেক্ষা করবেন?" : "Wait for automatic verification?"}{" "}
             <a
-              href="#back"
+              href={returnLink(initial, "cancelled") ?? "#cancel"}
               onClick={(e) => {
+                if (initial.returnUrl) return;
                 e.preventDefault();
-                setStep("send_money");
+                window.history.back();
               }}
-              style={{ color: "#2563eb", fontWeight: 600, textDecoration: "underline" }}
+              className="ck-cancel"
             >
-              {lang === "bn" ? "ফিরে যান" : "Go back"}
+              {t("বাতিল করে ফিরে যান", "Cancel and go back")}
             </a>
           </div>
         </div>
+      </main>
+    );
+  }
+
+  const header = (backTo: Step) => (
+    <div className="ck-compact-head">
+      <button type="button" className="ck-back" onClick={() => setStep(backTo)} aria-label={t("পেছনে যান", "Back")}>
+        <ArrowLeft size={18} />
+      </button>
+      <SiteLogo brand={brand} size={38} />
+      <div className="ck-head-name">
+        <span>{t("পেমেন্ট গ্রহণকারী", "Paying to")}</span>
+        <b>{siteName}</b>
       </div>
+      <div className="ck-head-amount">
+        <span>{t("মোট দিতে হবে", "Total")}</span>
+        <b>{amountText}</b>
+      </div>
+    </div>
+  );
+
+  // ── Step 2: the customer's own number ──
+  if (step === "sender") {
+    return (
+      <main className={theme}>
+        <div className="ck-compact-card">
+          {header("method")}
+          <form onSubmit={onSubmitSender} noValidate>
+            <div className="ck-banner">
+              <div className="ck-logo-tile">
+                <ProviderLogo method={selectedMethod} size={34} />
+              </div>
+              <label htmlFor="sender-input">{t(`আপনার ${label} নম্বর লিখুন`, `Enter your ${label} number`)}</label>
+              <p>{t("যে নম্বর থেকে টাকা পাঠাবেন, ঠিক সেই নম্বরটি দিন।", "Use the exact number you will send the money from.")}</p>
+              <div className={`ck-number ${senderErr ? "invalid" : ""}`}>
+                <Smartphone size={20} />
+                <input
+                  id="sender-input"
+                  value={senderNumber}
+                  onChange={(e) => {
+                    setSenderNumber(toEnglishDigits(e.target.value));
+                    setSenderErr(false);
+                  }}
+                  placeholder="01XXXXXXXXX"
+                  inputMode="tel"
+                  autoComplete="tel-national"
+                  maxLength={20}
+                  aria-invalid={senderErr}
+                />
+              </div>
+              {senderErr && (
+                <ErrorBox title={t("নম্বরটি ঠিক নেই", "This number is not right")} text={senderProblem(senderNumber, lang)} />
+              )}
+            </div>
+            <div className="ck-body">
+              <button type="submit" className="ck-primary-btn" disabled={savingSession}>
+                {savingSession ? t("অপেক্ষা করুন…", "Please wait…") : t("পরের ধাপে যান", "Continue")}
+              </button>
+              <button type="button" className="ck-cancel" onClick={() => setStep("method")}>
+                {t("অন্য মাধ্যম বেছে নিন", "Choose another method")}
+              </button>
+            </div>
+          </form>
+        </div>
+        {support}
+      </main>
+    );
+  }
+
+  const providerStrip = (
+    <div className="ck-strip">
+      <div className="ck-logo-tile small">
+        <ProviderLogo method={selectedMethod} size={24} />
+      </div>
+      {timer}
+    </div>
+  );
+
+  // ── Step 3: send the money; the page waits for the SMS ──
+  if (step === "send_money") {
+    const copyButton = (text: string, key: string) => (
+      <button type="button" className={`ck-copy-btn ${copied === key ? "done" : ""}`} onClick={() => copy(text, key)}>
+        {copied === key ? <Check size={15} strokeWidth={3} /> : <Copy size={15} />}
+        {copied === key ? t("কপি হয়েছে", "Copied") : t("কপি", "Copy")}
+      </button>
+    );
+    const steps = [
+      <div key="app">
+        {t(`${label} অ্যাপ খুলে `, `Open the ${label} app and choose `)}
+        <b>Send Money</b>
+        {t(" বেছে নিন", "")}
+      </div>,
+      <div key="number" className="ck-copy-row">
+        <div>
+          <span>{t("এই নম্বরে পাঠান", "Send to this number")}</span>
+          <strong>{receiverNumber || t("নম্বর যোগ করা হয়নি", "Not configured")}</strong>
+        </div>
+        {receiverNumber && copyButton(receiverNumber, "num")}
+      </div>,
+      <div key="amount" className="ck-copy-row">
+        <div>
+          <span>{t("ঠিক এই পরিমাণ পাঠান", "Send exactly this amount")}</span>
+          <strong>{amountText}</strong>
+        </div>
+        {copyButton(amountToCopy, "amt")}
+      </div>,
+    ];
+    return (
+      <main className={theme}>
+        <div className="ck-compact-card">
+          {header("sender")}
+          {providerStrip}
+          <div className="ck-body">
+            <ol className="ck-steps">
+              {steps.map((content, i) => (
+                <li key={i}>
+                  <span className="ck-step-no">{fmtDigits(i + 1, lang)}</span>
+                  {content}
+                </li>
+              ))}
+            </ol>
+
+            {qrImage && failedQr !== qrImage && (
+              <div className="ck-qr">
+                <button type="button" className="ck-link" onClick={() => setShowQr((v) => !v)}>
+                  <QrCode size={16} />
+                  {showQr ? t("QR কোড লুকান", "Hide QR code") : t("QR কোড দেখুন", "Show QR code")}
+                </button>
+                {showQr && (
+                  <div className="qr-box">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={qrImage} alt={`${label} QR`} onError={() => setFailedQr(qrImage)} />
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="ck-waiting" role="status">
+              <span className="ck-spinner" />
+              <div>
+                <b>{t("আপনার পেমেন্টের অপেক্ষায় আছি", "Waiting for your payment")}</b>
+                <span>{t("টাকা পাঠালে এই পেজ নিজে থেকেই আপডেট হবে।", "This page updates by itself once you send it.")}</span>
+              </div>
+            </div>
+
+            <div className="ck-alt">
+              {t("টাকা পাঠিয়েছেন, কিন্তু আপডেট হচ্ছে না?", "Sent the money but nothing happens?")}
+              <button type="button" className="ck-link" onClick={() => setStep("trx_verify")}>
+                {t("ট্রানজেকশন আইডি দিন", "Enter Transaction ID")}
+              </button>
+            </div>
+          </div>
+        </div>
+        {support}
+      </main>
+    );
+  }
+
+  // ── Step 4: verify with the Transaction ID ──
+  return (
+    <main className={theme}>
+      <div className="ck-compact-card">
+        {header("send_money")}
+        {providerStrip}
+        <form className="ck-body" onSubmit={onVerify} noValidate>
+          <label htmlFor="trx-id-input" className="ck-form-title">
+            {t("ট্রানজেকশন আইডি দিন", "Enter the Transaction ID")}
+          </label>
+          <p className="ck-sub">
+            {t(
+              `টাকা পাঠানোর পর ${label} থেকে যে SMS পেয়েছেন, তাতে TrxID বা TxnID লেখার পাশে আইডিটি আছে।`,
+              `You will find it next to TrxID or TxnID in the SMS ${label} sent you after the transfer.`,
+            )}
+          </p>
+          <input
+            id="trx-id-input"
+            className={`ck-trx ${trxError && !trxError.wait ? "invalid" : ""}`}
+            value={trxInput}
+            onChange={(e) => {
+              setTrxInput(e.target.value.toUpperCase());
+              setTrxError(null);
+            }}
+            placeholder={t(`যেমন: ${TRX_EXAMPLE[selectedMethod]}`, `e.g. ${TRX_EXAMPLE[selectedMethod]}`)}
+            maxLength={20}
+            autoComplete="off"
+            aria-invalid={!!trxError && !trxError.wait}
+          />
+          {trxError && (
+            <ErrorBox
+              tone={trxError.wait ? "wait" : "error"}
+              title={trxError.wait ? t("এখনো পাওয়া যায়নি", "Not found yet") : t("যাচাই করা যায়নি", "Could not verify")}
+              text={trxError.text}
+            />
+          )}
+          {summary([
+            [t("যে নম্বরে পাঠিয়েছেন", "Sent to"), receiverNumber],
+            [t("পরিমাণ", "Amount"), amountText],
+          ])}
+          <button type="submit" className="ck-primary-btn" disabled={verifying}>
+            {verifying ? t("যাচাই করা হচ্ছে…", "Verifying…") : t("যাচাই করুন", "Verify")}
+          </button>
+          <button type="button" className="ck-cancel" onClick={() => setStep("send_money")}>
+            {t("এখনো টাকা পাঠাইনি, ফিরে যান", "I have not sent it yet, go back")}
+          </button>
+        </form>
+      </div>
+      {support}
     </main>
   );
 }

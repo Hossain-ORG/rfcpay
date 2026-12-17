@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
+import { checkoutBrand } from "@/lib/payments/brand";
 import { qrImageFor } from "@/lib/payments/config";
 import { expireIfDue } from "@/lib/payments/matcher";
 import { MFS_METHODS } from "@/lib/payments/parser";
@@ -30,5 +31,5 @@ export default async function PayPage({ params }: { params: Promise<{ id: string
     ),
   ) as PayChannels;
 
-  return <CheckoutClient initial={serializePayment(payment)} channels={channels} />;
+  return <CheckoutClient initial={serializePayment(payment)} channels={channels} brand={await checkoutBrand(payment.website)} />;
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { toEnglishDigits } from "@/lib/utils";
 import { MFS_METHODS, isValidBdNumber, normalizeBdNumber, normalizeReceiverNumber, type MfsMethod } from "./parser";
 
 const bdNumber = z
@@ -117,6 +118,52 @@ export const updateSettingsSchema = z.object({
     .min(1, "Match window must be at least 1 minute")
     .max(1440, "Match window cannot exceed 1440 minutes (24 hours)"),
 });
+
+/** Bangladeshi mobile as 01XXXXXXXXX; anything else (hotline, foreign number) as plain digits with an optional +. */
+function contactNumber(v: string, minDigits: number): string | null {
+  const raw = toEnglishDigits(v).replace(/[\s().-]/g, "");
+  if (!new RegExp(`^\\+?\\d{${minDigits},15}$`).test(raw)) return null;
+  return normalizeBdNumber(raw) ?? raw;
+}
+
+function contactField(normalize: (v: string) => string | null, message: string) {
+  return z
+    .string()
+    .trim()
+    .max(100)
+    .default("")
+    .transform((v, ctx) => {
+      const n = v ? normalize(v) : "";
+      if (n === null) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+        return z.NEVER;
+      }
+      return n;
+    });
+}
+
+/** A foreign number needs its + and country code, or the link would open the wrong account. */
+function chatNumber(v: string): string | null {
+  const n = contactNumber(v, 10);
+  return n && (n.startsWith("+") || normalizeBdNumber(n)) ? n : null;
+}
+
+/** Accepts @name, name, a t.me link or a phone number. */
+function telegramContact(v: string): string | null {
+  const name = v.replace(/^(https?:\/\/)?(www\.)?(t|telegram)\.me\//i, "").replace(/^@/, "").replace(/\/$/, "");
+  return /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(name) ? name : chatNumber(name);
+}
+
+export const brandSchema = z.object({
+  brandName: z.string().trim().min(1, "Name is required").max(60, "Name is too long"),
+  supportPhone: contactField((v) => contactNumber(v, 3), "Enter a valid phone number"),
+  supportWhatsapp: contactField(
+    (v) => chatNumber(v.replace(/^(https?:\/\/)?wa\.me\//i, "")),
+    "Enter a valid WhatsApp number",
+  ),
+  supportTelegram: contactField(telegramContact, "Enter a Telegram username (e.g. @rfcpay) or phone number"),
+});
+export type BrandInput = z.infer<typeof brandSchema>;
 
 export const createWebsiteSchema = z.object({
   name: z.string().trim().min(2, "Website name must be at least 2 characters").max(80),

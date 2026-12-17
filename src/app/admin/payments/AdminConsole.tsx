@@ -37,6 +37,7 @@ import {
 } from "lucide-react";
 import { ProviderLogo, ProviderPill } from "@/components/ProviderLogo";
 import { DashboardDatePicker, type DashPeriod } from "@/components/admin/DashboardDatePicker";
+import { BrandSettingsCard } from "@/components/admin/BrandSettingsCard";
 import { PaymentDetailsModal } from "@/components/admin/PaymentDetailsModal";
 import { TestOrderButton } from "@/components/admin/TestOrderButton";
 import { WalletQrCell } from "@/components/admin/WalletQrCell";
@@ -2915,6 +2916,8 @@ export default function AdminConsole({
                   </CardContent>
                 </Card>
               </div>
+
+              <BrandSettingsCard lang={lang} />
 
               {/* Modal: Edit Timing Settings */}
               <AppModal

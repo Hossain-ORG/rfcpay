@@ -12,3 +12,7 @@ export function fmtDigits(val: string | number, lang: "en" | "bn"): string {
   if (lang !== "bn") return s;
   return s.replace(/\d/g, (d) => BN_DIGITS[Number(d)]);
 }
+
+export function toEnglishDigits(s: string): string {
+  return s.replace(/[০-৯]/g, (d) => String(BN_DIGITS.indexOf(d)));
+}

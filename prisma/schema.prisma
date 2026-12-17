@@ -153,6 +153,14 @@ model QrImage {
   @@unique([method, number])
 }
 
+/// Logo on the checkout page (at most one row). A re-upload gets a new id, so responses can be cached forever.
+model BrandLogo {
+  id        String   @id @default(cuid())
+  mime      String
+  data      Bytes
+  createdAt DateTime @default(now())
+}
+
 /// Every accepted ingest signature is stored once; a second request with the same
 /// signature is a replay and is rejected (works across restarts / instances).
 model IngestNonce {
@@ -170,6 +178,11 @@ model PaymentSettings {
   rocketNumber       String   @default("")
   paymentTtlMinutes  Int      @default(15)
   matchWindowMinutes Int      @default(30)
+  /// Shown on the checkout page. Empty = built-in name / contact hidden.
+  brandName          String   @default("")
+  supportPhone       String   @default("")
+  supportWhatsapp    String   @default("")
+  supportTelegram    String   @default("")
   updatedAt          DateTime @updatedAt
 }
 
