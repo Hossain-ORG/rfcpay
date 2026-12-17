@@ -82,7 +82,7 @@ export async function POST(req: Request) {
         method: payment.method,
         senderNumber: payment.senderNumber,
         status: "pending",
-        checkoutUrl: `${appBaseUrl(req.url)}/pay/${payment.id}`,
+        checkoutUrl: `${appBaseUrl(req.url)}/pay/${payment.id}${input.theme ? `?theme=${input.theme}` : ""}`,
         receiverNumber: receiver,
         qrImage: await qrImageFor(input.method, receiver),
         expiresAt: payment.expiresAt.toISOString(),

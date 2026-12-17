@@ -10,8 +10,15 @@ import CheckoutClient, { type PayChannels } from "./CheckoutClient";
 
 export const dynamic = "force-dynamic";
 
-export default async function PayPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function PayPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ theme?: string | string[] }>;
+}) {
   const { id } = await params;
+  const dark = (await searchParams).theme === "dark";
   if (!id || id.length > 64) notFound();
 
   await expireIfDue(id);
@@ -31,5 +38,5 @@ export default async function PayPage({ params }: { params: Promise<{ id: string
     ),
   ) as PayChannels;
 
-  return <CheckoutClient initial={serializePayment(payment)} channels={channels} brand={await checkoutBrand(payment.website)} />;
+  return <CheckoutClient initial={serializePayment(payment)} channels={channels} brand={await checkoutBrand(payment.website)} dark={dark} />;
 }

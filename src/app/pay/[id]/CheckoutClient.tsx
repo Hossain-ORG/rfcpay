@@ -54,6 +54,8 @@ interface Props {
   initial: PaymentDTO;
   channels: PayChannels;
   brand: CheckoutBrand;
+  /** The shop asked for its dark look with ?theme=dark. */
+  dark: boolean;
 }
 
 /** The status here is only a hint for the shop's page; the shop must trust its webhook or the status API. */
@@ -121,7 +123,7 @@ function SiteLogo({ brand, size }: { brand: CheckoutBrand; size: number }) {
   );
 }
 
-export default function CheckoutClient({ initial, channels, brand }: Props) {
+export default function CheckoutClient({ initial, channels, brand, dark }: Props) {
   const [lang, setLang] = useState<Lang>("bn");
   const [step, setStep] = useState<Step>("method");
   const [selectedMethod, setSelectedMethod] = useState<MfsMethod>(() =>
@@ -324,7 +326,7 @@ export default function CheckoutClient({ initial, channels, brand }: Props) {
     }
   }
 
-  const theme = `checkout-stage ck-theme-${selectedMethod}`;
+  const theme = `checkout-stage ck-theme-${selectedMethod}${dark ? " ck-dark" : ""}`;
   const support = <SupportLinks brand={brand} lang={lang} />;
 
   const summary = (rows: [string, React.ReactNode][]) => (

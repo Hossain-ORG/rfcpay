@@ -156,7 +156,8 @@ Body:
   "method": "bkash",
   "senderNumber": "01712345678",
   "customerName": "Novelo",
-  "returnUrl": "https://your-site.com/orders/ORD-1001"
+  "returnUrl": "https://your-site.com/orders/ORD-1001",
+  "theme": "dark"
 }`;
 
 const ROUTE_FOR: Record<Tab, string> = {

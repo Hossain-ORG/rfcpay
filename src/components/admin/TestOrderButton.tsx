@@ -20,6 +20,8 @@ interface Created {
   paymentId: string;
   orderId: string;
   receiverNumber: string;
+  /** The checkout opens in the look the admin panel has right now. */
+  theme: "dark" | "light";
 }
 
 /** Opens a small real order, so the phone app and SMS matching can be tried without a website. */
@@ -55,7 +57,7 @@ export function TestOrderButton({ lang }: { lang: "en" | "bn" }) {
         body: JSON.stringify(parsed.data),
       });
       const data = await res.json().catch(() => ({}));
-      if (res.ok) setCreated(data);
+      if (res.ok) setCreated({ ...data, theme: document.documentElement.classList.contains("dark") ? "dark" : "light" });
       else if (data.code === "NO_RECEIVER") {
         setErrors({ form: t("এই মাধ্যমের কোনো সক্রিয় নম্বর নেই। আগে ওয়ালেট পেজে নম্বর যোগ করুন।", data.error) });
       } else setErrors({ form: t("টেস্ট অর্ডার তৈরি করা যায়নি।", data.error || "Could not create the test order.") });
@@ -101,7 +103,7 @@ export function TestOrderButton({ lang }: { lang: "en" | "bn" }) {
             </Button>
             {created ? (
               <Button asChild>
-                <a href={`/pay/${created.paymentId}`}>
+                <a href={`/pay/${created.paymentId}?theme=${created.theme}`}>
                   <ExternalLink className="h-4 w-4" />
                   {t("চেকআউট পেজ খুলুন", "Open checkout page")}
                 </a>

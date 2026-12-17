@@ -36,7 +36,7 @@ pass `X-Forwarded-For` and keep `proxy_buffering off` for the `/events` routes.
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/payments/create` | **Requires `x-api-key: <website key>`; call it from your backend only.** `{ orderId, amount, method, senderNumber, customerName?, webhookUrl?, returnUrl? }` → `{ paymentId, checkoutUrl, receiverNumber, qrImage, expiresAt, ... }`. Calling it again for the same open `orderId` + `amount` returns the same session (200 instead of 201). |
+| `POST /api/payments/create` | **Requires `x-api-key: <website key>`; call it from your backend only.** `{ orderId, amount, method, senderNumber, customerName?, webhookUrl?, returnUrl?, theme? }` → `{ paymentId, checkoutUrl, receiverNumber, qrImage, expiresAt, ... }`. Calling it again for the same open `orderId` + `amount` returns the same session (200 instead of 201). |
 | `GET /api/payments/[id]/status` | Expires stale sessions; returns `{ status: pending\|paid\|expired, trxId, paidAt, amount }` |
 | `GET /api/payments/[id]/events` | SSE stream: `status` event on connect and on every change |
 | `POST /api/payments/verify` | `{ paymentId, trxId, senderNumber? }` quick verify. Error `code`s: `TRX_NOT_FOUND` (retryable), `TRX_ALREADY_USED`, `AMOUNT_MISMATCH`, `METHOD_MISMATCH`, `SENDER_MISMATCH`, `PAYMENT_EXPIRED`, `ALREADY_PAID`, `TRX_TOO_OLD` (SMS over 24h older than the order), `RATE_LIMITED` (15/min) |
@@ -97,6 +97,11 @@ should only retry on network errors / 5xx (the same signed request may be re-sen
 With `returnUrl`, the checkout page sends the customer back 5 seconds after payment (and from the cancel / expired
 links) with `?paymentId=…&orderId=…&status=paid|expired|cancelled` added. **Anyone can type that URL**, so never mark an
 order paid because of it: use the webhook, or call `GET /api/payments/[id]/status` from your backend.
+
+## Dark / light checkout
+
+Send `"theme": "dark"` or `"light"` (your site's current mode) when creating the payment and `checkoutUrl` opens in that
+look. Adding `?theme=dark` to the URL yourself does the same. Without it the page is light.
 
 ## Android app (`android/`)
 
