@@ -70,7 +70,7 @@ async function claim(
 /** Tells the merchant site (webhook), the open checkout page and the admin panel that a payment is PAID. */
 function announcePaid(payment: Payment, title: { en: string; bn: string }) {
   pumpWebhooks();
-  const body = `৳${payment.amount.toFixed(2)} (${payment.method.toUpperCase()}) · TrxID ${payment.trxId ?? ""}`;
+  const body = `৳${payment.amount.toFixed(2)} (${payment.method?.toUpperCase() ?? "-"}) · TrxID ${payment.trxId ?? ""}`;
   emitPaymentUpdate(
     payment.id,
     {
@@ -194,6 +194,14 @@ export async function verifyByTrxId(paymentId: string, rawTrxId: string, confirm
       if (p.status === "EXPIRED" || p.expiresAt <= now) {
         throw new PaymentError("PAYMENT_EXPIRED", "This payment session has expired. Please start a new payment.", 410);
       }
+      if (!p.method || !p.senderNumber) {
+        throw new PaymentError(
+          "METHOD_NOT_CHOSEN",
+          "Choose a payment method and enter your number on the checkout page first.",
+          409,
+        );
+      }
+      const method = p.method;
 
       if (confirmSenderNumber && confirmSenderNumber !== p.senderNumber) {
         throw new PaymentError(
@@ -219,10 +227,10 @@ export async function verifyByTrxId(paymentId: string, rawTrxId: string, confirm
       if (sms.status !== "PARSED" || !sms.amount || !sms.method) {
         throw new PaymentError("TRX_INVALID", "This TrxID cannot be used for verification.", 422);
       }
-      if (sms.method !== p.method) {
+      if (sms.method !== method) {
         throw new PaymentError(
           "METHOD_MISMATCH",
-          `This TrxID is from ${METHOD_LABEL[sms.method]}, but this payment expects ${METHOD_LABEL[p.method]}.`,
+          `This TrxID is from ${METHOD_LABEL[sms.method]}, but this payment expects ${METHOD_LABEL[method]}.`,
           422,
         );
       }

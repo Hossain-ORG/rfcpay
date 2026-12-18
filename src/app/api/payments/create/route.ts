@@ -29,12 +29,13 @@ export async function POST(req: Request) {
       );
     }
 
-    const receiver = await resolveReceiverNumber(input.method, website.id);
+    // Method and sender number are optional: left out, the customer chooses them on the checkout page.
+    // A value left out does not clear what the customer already chose on a reused session.
+    const receiver = input.method ? await resolveReceiverNumber(input.method, website.id) : null;
     const amount = new Prisma.Decimal(input.amount.toFixed(2));
     const data = {
-      method: input.method,
-      senderNumber: input.senderNumber,
-      receiverNumber: receiver || null,
+      ...(input.method ? { method: input.method, receiverNumber: receiver || null } : {}),
+      ...(input.senderNumber ? { senderNumber: input.senderNumber } : {}),
       customerName: input.customerName,
       webhookUrl: input.webhookUrl ?? website.webhookUrl ?? null,
       returnUrl: input.returnUrl ?? null,
@@ -67,8 +68,8 @@ export async function POST(req: Request) {
       emitAdminUpdate("payment", payment.id, {
         titleEn: "New Payment Created",
         titleBn: "নতুন পেমেন্ট তৈরি হয়েছে",
-        bodyEn: `Order ${payment.orderId} · ৳${payment.amount.toFixed(2)} (${payment.method.toUpperCase()})`,
-        bodyBn: `অর্ডার ${payment.orderId} · ৳${payment.amount.toFixed(2)} (${payment.method.toUpperCase()})`,
+        bodyEn: `Order ${payment.orderId} · ৳${payment.amount.toFixed(2)} (${payment.method?.toUpperCase() ?? "-"})`,
+        bodyBn: `অর্ডার ${payment.orderId} · ৳${payment.amount.toFixed(2)} (${payment.method?.toUpperCase() ?? "-"})`,
         href: "/admin/payments",
       });
     }
@@ -87,8 +88,8 @@ export async function POST(req: Request) {
         senderNumber: payment.senderNumber,
         status: "pending",
         checkoutUrl: `${appBaseUrl(req.url)}/pay/${payment.id}${look.size ? `?${look}` : ""}`,
-        receiverNumber: receiver,
-        qrImage: await qrImageFor(input.method, receiver),
+        receiverNumber: payment.receiverNumber,
+        qrImage: payment.method && payment.receiverNumber ? await qrImageFor(payment.method, payment.receiverNumber) : null,
         expiresAt: payment.expiresAt.toISOString(),
       },
       { status: reused ? 200 : 201 },

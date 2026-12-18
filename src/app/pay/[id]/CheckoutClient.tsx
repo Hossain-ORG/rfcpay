@@ -128,11 +128,14 @@ function SiteLogo({ brand, size }: { brand: CheckoutBrand; size: number }) {
 export default function CheckoutClient({ initial, channels, brand, dark, initialLang }: Props) {
   const [lang, setLang] = useState<Lang>(initialLang);
   const [step, setStep] = useState<Step>("method");
+  // The merchant may leave the method out when creating the payment: then the customer picks it here.
   const [selectedMethod, setSelectedMethod] = useState<MfsMethod>(() =>
-    channels[initial.method].receiver ? initial.method : (METHODS.find((m) => channels[m].receiver) ?? initial.method),
+    initial.method && channels[initial.method].receiver
+      ? initial.method
+      : (METHODS.find((m) => channels[m].receiver) ?? initial.method ?? METHODS[0]),
   );
   const [senderNumber, setSenderNumber] = useState(initial.senderNumber || "");
-  const [receiverNumber, setReceiverNumber] = useState(channels[initial.method].receiver);
+  const [receiverNumber, setReceiverNumber] = useState(initial.method ? channels[initial.method].receiver : null);
   const [showQr, setShowQr] = useState(false);
 
   const [status, setStatus] = useState<Status>(initial.status);
@@ -454,7 +457,7 @@ export default function CheckoutClient({ initial, channels, brand, dark, initial
               {summary([
                 [t("অর্ডার আইডি", "Order ID"), initial.orderId],
                 ...(initial.customerName ? [[t("নাম", "Name"), initial.customerName] as [string, string]] : []),
-                [t("আপনার নম্বর", "Your number"), senderNumber || initial.senderNumber],
+                ...(senderNumber ? [[t("আপনার নম্বর", "Your number"), senderNumber] as [string, string]] : []),
               ])}
             </div>
 

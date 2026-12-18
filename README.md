@@ -41,12 +41,12 @@ pass `X-Forwarded-For` and keep `proxy_buffering off` for the `/events` routes.
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/payments/create` | **Requires `x-api-key: <website key>`; call it from your backend only.** `{ orderId, amount, method, senderNumber, customerName?, webhookUrl?, returnUrl?, theme?, lang? }` → `{ paymentId, checkoutUrl, receiverNumber, qrImage, expiresAt, ... }`. Calling it again for the same open `orderId` + `amount` returns the same session (200 instead of 201). |
+| `POST /api/payments/create` | **Requires `x-api-key: <website key>`; call it from your backend only.** `{ orderId, amount, method?, senderNumber?, customerName?, webhookUrl?, returnUrl?, theme?, lang? }` → `{ paymentId, checkoutUrl, receiverNumber, qrImage, expiresAt, ... }`. `method` and `senderNumber` are optional: left out, the customer picks the method and types their number on the checkout page (`method`, `senderNumber`, `receiverNumber` and `qrImage` are then `null` in the response). Calling it again for the same open `orderId` + `amount` returns the same session (200 instead of 201). |
 | `GET /api/payments/[id]/status` | Expires stale sessions; returns `{ status: pending\|paid\|expired, trxId, paidAt, amount }` |
 | `GET /api/payments/[id]/events` | SSE stream: `status` event on connect and on every change |
-| `POST /api/payments/verify` | `{ paymentId, trxId, senderNumber? }` quick verify. Error `code`s: `TRX_NOT_FOUND` (retryable), `TRX_ALREADY_USED`, `AMOUNT_MISMATCH`, `METHOD_MISMATCH`, `SENDER_MISMATCH`, `PAYMENT_EXPIRED`, `ALREADY_PAID`, `TRX_TOO_OLD` (SMS over 24h older than the order), `RATE_LIMITED` (15/min) |
+| `POST /api/payments/verify` | `{ paymentId, trxId, senderNumber? }` quick verify. Error `code`s: `TRX_NOT_FOUND` (retryable), `TRX_ALREADY_USED`, `AMOUNT_MISMATCH`, `METHOD_MISMATCH`, `SENDER_MISMATCH`, `PAYMENT_EXPIRED`, `METHOD_NOT_CHOSEN` (method/number not picked on the checkout page yet), `ALREADY_PAID`, `TRX_TOO_OLD` (SMS over 24h older than the order), `RATE_LIMITED` (15/min) |
 | `GET /api/admin/payments/[id]` · `POST …/approve` · `POST …/webhook` | Admin: details, manual approval `{ trxId, note? }`, resend webhook |
-| `POST /api/admin/payments` | Admin: open a test order `{ method, amount, senderNumber }` (**Payments → Test order**). No webhook is sent. |
+| `POST /api/admin/payments` | Admin: open a test order `{ amount }`; the method and sender number are picked on the checkout page (**Payments → Test order**). No webhook is sent. |
 | `GET/PUT /api/admin/settings/brand` · `PUT/DELETE /api/admin/settings/logo` | Admin: name, logo and support contacts (phone, WhatsApp, Telegram, email, Messenger) on the checkout page. A website's own name, logo and support contacts (added with its API key) win: if it has any contact, only those are shown. |
 | `GET/POST /api/admin/websites` · `PATCH/DELETE …/[id]` · `POST …/[id]/secret` | Admin: API keys. `PATCH` changes only the fields you send (`""` clears one); `secret` makes a new webhook secret and the old one stops working at once. |
 | `PUT/DELETE /api/admin/wallets/[id]/qr` | Admin: upload (raw PNG/JPG/WebP, max 1 MB) or remove a QR image |

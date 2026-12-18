@@ -162,6 +162,7 @@ export async function GET(req: Request) {
       rocket: { amount: "0.00", count: 0 },
     };
     for (const row of methodPaidAgg) {
+      if (!row.method) continue;
       methodBreakdown[row.method] = {
         amount: (row._sum.amount ?? 0).toFixed(2),
         count: row._count._all,

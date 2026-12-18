@@ -134,7 +134,7 @@ export function PaymentDetailsModal({
           </>
         )
       }
-      description={p ? `৳${p.amount} · ${p.method} · ${p.senderNumber} → ${p.receiverNumber ?? "—"}` : <SkeletonText className="w-64" />}
+      description={p ? `৳${p.amount} · ${p.method ?? "—"} · ${p.senderNumber ?? "—"} → ${p.receiverNumber ?? "—"}` : <SkeletonText className="w-64" />}
       footer={
         <>
           <Button type="button" variant="outline" onClick={onClose}>

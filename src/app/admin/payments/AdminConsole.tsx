@@ -1030,8 +1030,10 @@ export default function AdminConsole({
       if (r.status === "paid") {
         paidVolume += r.amount;
         paidCount += r.count;
-        byMethod[r.method].amount += r.amount;
-        byMethod[r.method].count += r.count;
+        if (r.method) {
+          byMethod[r.method].amount += r.amount;
+          byMethod[r.method].count += r.count;
+        }
       } else if (r.status === "pending") {
         pendingCount += r.count;
       } else {
@@ -1743,7 +1745,7 @@ export default function AdminConsole({
                                 sub={<div className="font-digits text-xs text-muted-foreground">{p.orderId}</div>}
                               />
                             </TableCell>
-                            <TableCell><ProviderPill method={p.method as Method} /></TableCell>
+                            <TableCell>{p.method ? <ProviderPill method={p.method as Method} /> : <span className="text-muted-foreground">—</span>}</TableCell>
                             <TableCell className="font-digits text-sm">৳{fmtDigits(p.amount, lang)}</TableCell>
                             <TableCell>
                               <Badge variant={statusBadgeVariant(p.status)}>
@@ -2630,9 +2632,9 @@ export default function AdminConsole({
                         />
                       </TableCell>
                       <TableCell className="font-digits text-sm text-muted-foreground">{p.orderId}</TableCell>
-                      <TableCell className="text-sm font-medium">{providerLabel(p.method as Method)}</TableCell>
+                      <TableCell className="text-sm font-medium">{p.method ? providerLabel(p.method as Method) : "—"}</TableCell>
                       <TableCell className="font-digits text-sm text-foreground/90">৳{fmtDigits(p.amount, lang)}</TableCell>
-                      <TableCell className="font-digits text-sm text-muted-foreground">{p.senderNumber} → {p.receiverNumber || "—"}</TableCell>
+                      <TableCell className="font-digits text-sm text-muted-foreground">{p.senderNumber || "—"} → {p.receiverNumber || "—"}</TableCell>
                       <TableCell>
                         <Badge variant={statusBadgeVariant(p.status)}>
                           {p.status === "paid"

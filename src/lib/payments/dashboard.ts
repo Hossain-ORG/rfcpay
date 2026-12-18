@@ -32,7 +32,8 @@ export const BUCKET_FORMAT: Record<DashPeriod, string> = { day: "HH24", month: "
 export interface DashRow {
   bucket: string;
   status: "pending" | "paid" | "expired";
-  method: "bkash" | "nagad" | "rocket";
+  /** Null while the customer has not picked one yet. */
+  method: "bkash" | "nagad" | "rocket" | null;
   count: number;
   amount: number;
 }

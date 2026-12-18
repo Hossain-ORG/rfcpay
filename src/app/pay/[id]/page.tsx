@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { checkoutBrand } from "@/lib/payments/brand";
@@ -9,6 +10,19 @@ import { resolveReceiverNumber } from "@/lib/payments/wallets";
 import CheckoutClient, { type PayChannels } from "./CheckoutClient";
 
 export const dynamic = "force-dynamic";
+
+/** The browser tab shows the merchant's logo (the same one the checkout page shows). */
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
+  const { id } = await params;
+  if (!id || id.length > 64) return {};
+  const payment = await prisma.payment.findUnique({
+    where: { id },
+    select: { website: { select: { name: true, logoUrl: true, supportContacts: true } } },
+  });
+  if (!payment) return {};
+  const { logoUrl } = await checkoutBrand(payment.website);
+  return { icons: { icon: logoUrl, shortcut: logoUrl, apple: logoUrl } };
+}
 
 export default async function PayPage({
   params,

@@ -30,8 +30,9 @@ const httpUrl = z
 export const createPaymentSchema = z.object({
   orderId: z.string().trim().min(1, "Order ID is required").max(100),
   amount,
-  method: z.enum(MFS_METHODS),
-  senderNumber: bdNumber,
+  /** Optional: when left out, the customer picks the method and types the number on the checkout page. */
+  method: z.enum(MFS_METHODS).optional(),
+  senderNumber: bdNumber.optional(),
   customerName: z.string().trim().max(100).optional(),
   webhookUrl: httpUrl.optional(),
   returnUrl: httpUrl.optional(),
@@ -44,7 +45,8 @@ export const createPaymentSchema = z.object({
 /** Order IDs made by the admin "Test order" button start with this. */
 export const TEST_ORDER_PREFIX = "TEST-";
 
-export const testPaymentSchema = createPaymentSchema.pick({ amount: true, method: true, senderNumber: true });
+/** Like a real order, the method and sender number are picked on the checkout page. */
+export const testPaymentSchema = z.object({ amount });
 
 const trxId = z
   .string()
