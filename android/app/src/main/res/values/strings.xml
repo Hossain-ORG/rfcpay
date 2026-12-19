@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">RFC Pay SMS</string>
+    <string name="app_name">RFC Payment</string>
     <string name="intro">বিকাশ, নগদ ও রকেটের লেনদেনের SMS আপনার সার্ভারে পাঠায়। ব্যক্তিগত SMS বা OTP কখনো পাঠায় না।</string>
     <string name="step_permission">১. SMS পড়ার অনুমতি</string>
     <string name="step_battery">২. ব্যাটারি সীমাবদ্ধতা বন্ধ</string>

@@ -6,10 +6,10 @@ import { pruneOldNotifications } from "@/lib/realtime/bus";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const PAGE_SIZE_MAX = 100;
+const PAGE_SIZE_MAX = 500;
 
 /**
- * `?filter=unread|read` (default all), `?page=1`, `?pageSize=50`.
+ * `?filter=unread|read` (default all), `?page=1`, `?pageSize=50`; or `?offset=20` in place of page (the bell loads more as it scrolls).
  * Answers the page plus how many there are in all, read, unread and today (`unreadCount` kept for the bell).
  */
 export async function GET(req: Request) {
@@ -21,6 +21,7 @@ export async function GET(req: Request) {
     const seen = filter === "unread" ? false : filter === "read" ? true : undefined;
     const pageSize = Math.min(PAGE_SIZE_MAX, Math.max(1, Number(q.get("pageSize")) || 50));
     const page = Math.max(1, Math.floor(Number(q.get("page")) || 1));
+    const offset = q.has("offset") ? Math.max(0, Math.floor(Number(q.get("offset")) || 0)) : (page - 1) * pageSize;
     const where = seen === undefined ? {} : { seen };
 
     const startOfToday = new Date();
@@ -30,7 +31,7 @@ export async function GET(req: Request) {
       prisma.adminNotification.findMany({
         where,
         orderBy: { createdAt: "desc" },
-        skip: (page - 1) * pageSize,
+        skip: offset,
         take: pageSize,
       }),
       prisma.adminNotification.count({ where }),

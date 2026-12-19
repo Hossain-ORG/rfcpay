@@ -234,7 +234,8 @@ interface AdminNotificationItem {
   seen: boolean;
 }
 
-const NOTIF_MAX = 50;
+/** The bell shows this many at first and loads this many more each time its list is scrolled to the end. */
+const NOTIF_PAGE = 10;
 
 const DEFAULT_NOTIF_TEXT: Record<NotifType, { titleEn: string; titleBn: string; bodyEn: string; bodyBn: string; href: string }> = {
   payment: {
@@ -333,7 +334,7 @@ export default function AdminConsole({
   const resolvedTheme: "light" | "dark" = theme === "system" ? (systemDark ? "dark" : "light") : theme;
   const langRef = useRef(lang);
   langRef.current = lang;
-  /** Unread in the database (the bell's list holds only the latest NOTIF_MAX). */
+  /** Unread in the database (the bell's list holds only what has been loaded). */
   const [unreadCount, setUnreadCount] = useState(0);
   /** Bumped when notifications arrive or are read, so the notifications page reloads. */
   const [notifVersion, setNotifVersion] = useState(0);
@@ -415,15 +416,40 @@ export default function AdminConsole({
     return () => mq.removeEventListener("change", onMqChange);
   }, []);
 
+  /** How many the bell's list holds, so a refresh reloads as many as were scrolled into view. */
+  const notifLoadedRef = useRef(NOTIF_PAGE);
+  notifLoadedRef.current = Math.max(NOTIF_PAGE, notifications.length);
+  const [notifTotal, setNotifTotal] = useState(0);
+  const [notifLoadingMore, setNotifLoadingMore] = useState(false);
+
   const loadNotifications = useCallback(() => {
-    fetch(`/api/admin/notifications?pageSize=${NOTIF_MAX}`, { cache: "no-store" })
+    fetch(`/api/admin/notifications?pageSize=${notifLoadedRef.current}`, { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (Array.isArray(d?.notifications)) setNotifications(d.notifications);
         if (typeof d?.unreadCount === "number") setUnreadCount(d.unreadCount);
+        if (typeof d?.total === "number") setNotifTotal(d.total);
       })
       .catch(() => undefined);
   }, []);
+
+  /** The next NOTIF_PAGE after the ones shown; ids already in the list are skipped. */
+  const loadMoreNotifications = useCallback(() => {
+    if (notifLoadingMore) return;
+    setNotifLoadingMore(true);
+    fetch(`/api/admin/notifications?offset=${notifications.length}&pageSize=${NOTIF_PAGE}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!Array.isArray(d?.notifications)) return;
+        setNotifications((prev) => {
+          const have = new Set(prev.map((n) => n.id));
+          return [...prev, ...(d.notifications as AdminNotificationItem[]).filter((n) => !have.has(n.id))];
+        });
+        if (typeof d.total === "number") setNotifTotal(d.total);
+      })
+      .catch(() => undefined)
+      .finally(() => setNotifLoadingMore(false));
+  }, [notifLoadingMore, notifications.length]);
 
   useEffect(() => {
     if (!isLogin) loadNotifications();
@@ -637,7 +663,7 @@ export default function AdminConsole({
 
         setNotifications((prev) => {
           if (prev.some((x) => x.id === item.id)) return prev;
-          return [item, ...prev].slice(0, NOTIF_MAX);
+          return [item, ...prev];
         });
         // The row is saved right after the event is sent: read the count and the notifications page back once it is.
         setTimeout(() => {
@@ -1352,9 +1378,9 @@ export default function AdminConsole({
                   <div className="flex items-center justify-between gap-2 border-b px-3.5 py-2.5">
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-bold">{lang === "bn" ? "নোটিফিকেশন" : "Notifications"}</span>
-                      {notifications.length > 0 && (
+                      {notifTotal > 0 && (
                         <span className="font-digits rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">
-                          {fmtDigits(notifications.length, lang)}
+                          {fmtDigits(notifTotal, lang)}
                         </span>
                       )}
                     </div>
@@ -1381,7 +1407,15 @@ export default function AdminConsole({
                     </div>
                   </div>
 
-                  <div className="max-h-80 divide-y divide-border/60 overflow-y-auto">
+                  <div
+                    className="max-h-80 divide-y divide-border/60 overflow-y-auto"
+                    onScroll={(e) => {
+                      const el = e.currentTarget;
+                      if (el.scrollHeight - el.scrollTop - el.clientHeight < 48 && notifications.length < notifTotal) {
+                        loadMoreNotifications();
+                      }
+                    }}
+                  >
                     {notifications.length === 0 ? (
                       <div className="px-4 py-8 text-center text-xs text-muted-foreground">
                         {lang === "bn" ? "এখনো কোনো নোটিফিকেশন নেই।" : "No notifications yet."}
@@ -1433,6 +1467,12 @@ export default function AdminConsole({
                           </span>
                         </button>
                       ))
+                    )}
+                    {notifLoadingMore && (
+                      <div className="flex items-center justify-center gap-2 px-4 py-3 text-[11px] text-muted-foreground">
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        {lang === "bn" ? "আরও লোড হচ্ছে…" : "Loading more…"}
+                      </div>
                     )}
                   </div>
                   <div className="border-t px-3.5 py-2 text-center">
