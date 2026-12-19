@@ -67,9 +67,16 @@ export function serializeWebsite(
   };
 }
 
+export interface WalletQrDTO {
+  id: string;
+  /** "500.00", or null = shown for any amount without its own QR. */
+  amount: string | null;
+  url: string;
+}
+
 export function serializeWallet(
   w: MfsWallet & { website?: Pick<Website, "id" | "name"> | null },
-  qrUrl: string | null = null,
+  qrs: WalletQrDTO[] = [],
 ) {
   return {
     id: w.id,
@@ -78,7 +85,8 @@ export function serializeWallet(
     method: w.method,
     number: w.number,
     label: w.label,
-    qrUrl,
+    /** Amount-specific QRs by amount, then the one for any amount (amount null) last. */
+    qrs,
     isActive: w.isActive,
     createdAt: w.createdAt.toISOString(),
   };

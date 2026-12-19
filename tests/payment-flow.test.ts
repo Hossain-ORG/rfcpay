@@ -12,6 +12,7 @@ import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
+import { Prisma } from "@prisma/client";
 
 const SHARED_SECRET = "shared-webhook-secret";
 const FROM = "01712345678";
@@ -119,7 +120,7 @@ after(async () => {
 beforeEach(async () => {
   stopRetries();
   await prisma.$executeRawUnsafe(
-    `TRUNCATE "WebhookDelivery", "SmsLog", "Payment", "MfsWallet", "Website", "PaymentSettings", "AdminNotification" CASCADE`,
+    `TRUNCATE "WebhookDelivery", "SmsLog", "Payment", "MfsWallet", "Website", "PaymentSettings", "AdminNotification", "QrImage" CASCADE`,
   );
   hooks = [];
   shopStatus = 200;
@@ -324,24 +325,74 @@ test("general support shows email and Messenger too", async () => {
   ]);
 });
 
-test("a QR image is stored in the database and comes back unchanged; another file type is refused", async () => {
+test("QR images go to Cloudinary, one per amount; checkout shows the amount's QR, else the one for any amount", async () => {
   const wallet = await prisma.mfsWallet.create({ data: { method: "bkash", number: "01700000000" } });
   const qr = await import("../src/app/api/admin/wallets/[id]/qr/route");
-  const { GET } = await import("../src/app/api/qr/[id]/route");
-  const put = (body: Uint8Array<ArrayBuffer>) =>
-    qr.PUT(new Request("https://pay.test/api", { method: "PUT", body }), params(wallet.id));
+  const { qrImageFor } = await import("../src/lib/payments/config");
 
-  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...Array.from({ length: 256 }, (_, i) => i)]);
-  const { qrUrl } = await (await put(png)).json();
-  const shown = await GET(new Request("https://pay.test"), params(qrUrl.split("/").pop()));
+  Object.assign(process.env, { CLOUDINARY_CLOUD_NAME: "demo", CLOUDINARY_API_KEY: "key", CLOUDINARY_API_SECRET: "secret" });
+  const realFetch = globalThis.fetch;
+  const uploads: FormData[] = [];
+  const destroyed: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (!url.startsWith("https://api.cloudinary.com/v1_1/demo/image/")) return realFetch(input, init);
+    const form = init!.body as FormData;
+    if (url.endsWith("/destroy")) {
+      destroyed.push(String(form.get("public_id")));
+      return Response.json({ result: "ok" });
+    }
+    uploads.push(form);
+    const id = `rfcpay/qr/${uploads.length}`;
+    return Response.json({ secure_url: `https://res.cloudinary.com/demo/image/upload/${id}.png`, public_id: id });
+  }) as typeof fetch;
+
+  try {
+    const put = (body: Uint8Array<ArrayBuffer>, amount = "") =>
+      qr.PUT(new Request(`https://pay.test/api${amount ? `?amount=${amount}` : ""}`, { method: "PUT", body }), params(wallet.id));
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...Array.from({ length: 64 }, (_, i) => i)]);
+
+    assert.equal((await put(new TextEncoder().encode("<svg/>"))).status, 415);
+    assert.equal((await put(png, "abc")).status, 400);
+    assert.equal(uploads.length, 0, "a refused file never reaches Cloudinary");
+
+    assert.equal(await qrImageFor("bkash", "01700000000", "500"), null);
+    await put(png);
+    const any = "https://res.cloudinary.com/demo/image/upload/rfcpay/qr/1.png";
+    assert.equal(uploads[0].get("folder"), "rfcpay/qr");
+    assert.equal(uploads[0].get("api_key"), "key");
+    assert.match(String(uploads[0].get("signature")), /^[0-9a-f]{40}$/);
+    assert.equal(await qrImageFor("bkash", "01700000000", "500"), any, "no QR for 500 yet: the one for any amount");
+
+    const { qrs } = await (await put(png, "500")).json();
+    const for500 = "https://res.cloudinary.com/demo/image/upload/rfcpay/qr/2.png";
+    assert.deepEqual(qrs.map((q: { amount: string | null }) => q.amount), ["500.00", null]);
+    assert.equal(await qrImageFor("bkash", "01700000000", new Prisma.Decimal("500.00")), for500);
+    assert.equal(await qrImageFor("bkash", "01700000000", "750"), any);
+
+    await put(png, "500.00");
+    assert.equal(await prisma.qrImage.count(), 2, "a new upload for the same amount replaces the old one");
+    assert.deepEqual(destroyed, ["rfcpay/qr/2"], "and deletes the old file on Cloudinary");
+
+    const anyRow = await prisma.qrImage.findFirstOrThrow({ where: { amount: null } });
+    await qr.DELETE(new Request(`https://pay.test/api?qr=${anyRow.id}`), params(wallet.id));
+    assert.equal(await qrImageFor("bkash", "01700000000", "750"), null, "without the any-amount QR other amounts show none");
+    assert.equal(await prisma.qrImage.count(), 1);
+    await qr.DELETE(new Request("https://pay.test/api"), params(wallet.id));
+    assert.equal(await prisma.qrImage.count(), 0);
+    assert.deepEqual(destroyed.sort(), ["rfcpay/qr/1", "rfcpay/qr/2", "rfcpay/qr/3"]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a QR uploaded before Cloudinary is still served from the database", async () => {
+  const { GET } = await import("../src/app/api/qr/[id]/route");
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const old = await prisma.qrImage.create({ data: { method: "nagad", number: "01800000000", mime: "image/png", data: png } });
+  const shown = await GET(new Request("https://pay.test"), params(old.id));
   assert.equal(shown.headers.get("content-type"), "image/png");
   assert.deepEqual(new Uint8Array(await shown.arrayBuffer()), png);
-
-  assert.equal((await put(new TextEncoder().encode("<svg/>"))).status, 415);
-  await put(png);
-  assert.equal(await prisma.qrImage.count(), 1, "a new upload replaces the old one");
-  await qr.DELETE(new Request("https://pay.test"), params(wallet.id));
-  assert.equal(await prisma.qrImage.count(), 0);
 });
 
 test("the payment list is paged and searched on the server, past 200 rows", async () => {

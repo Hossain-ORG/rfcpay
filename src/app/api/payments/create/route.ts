@@ -89,7 +89,7 @@ export async function POST(req: Request) {
         status: "pending",
         checkoutUrl: `${appBaseUrl(req.url)}/pay/${payment.id}${look.size ? `?${look}` : ""}`,
         receiverNumber: payment.receiverNumber,
-        qrImage: payment.method && payment.receiverNumber ? await qrImageFor(payment.method, payment.receiverNumber) : null,
+        qrImage: payment.method && payment.receiverNumber ? await qrImageFor(payment.method, payment.receiverNumber, payment.amount) : null,
         expiresAt: payment.expiresAt.toISOString(),
       },
       { status: reused ? 200 : 201 },

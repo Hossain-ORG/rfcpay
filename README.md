@@ -23,7 +23,7 @@ npm run dev                   # http://localhost:3000/admin/payments  (user: rfc
 npm test                      # unit tests + SMS matching and webhooks on a throwaway Postgres (no Docker needed)
 ```
 
-Upload QR images in **Admin → Wallets**. Then create an API key in **Admin → API Keys & Brands**.
+Upload QR images in **Admin → Wallets** (stored on Cloudinary: set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`). A number can have one QR for any amount plus one per exact amount: checkout shows the QR for the payment's amount, otherwise the any-amount one. Then create an API key in **Admin → API Keys & Brands**.
 
 Live test server: https://rfcpay.onrender.com (set `APP_URL` to this address in Render → Environment, because checkout
 links are built from it). `/` opens the dashboard, or the login page when signed out.
@@ -49,7 +49,7 @@ pass `X-Forwarded-For` and keep `proxy_buffering off` for the `/events` routes.
 | `POST /api/admin/payments` | Admin: open a test order `{ amount }`; the method and sender number are picked on the checkout page (**Payments → Test order**). No webhook is sent. |
 | `GET/PUT /api/admin/settings/brand` · `PUT/DELETE /api/admin/settings/logo` | Admin: name, logo and support contacts (phone, WhatsApp, Telegram, email, Messenger) on the checkout page. A website's own name, logo and support contacts (added with its API key) win: if it has any contact, only those are shown. |
 | `GET/POST /api/admin/websites` · `PATCH/DELETE …/[id]` · `POST …/[id]/secret` | Admin: API keys. `PATCH` changes only the fields you send (`""` clears one); `secret` makes a new webhook secret and the old one stops working at once. |
-| `PUT/DELETE /api/admin/wallets/[id]/qr` | Admin: upload (raw PNG/JPG/WebP, max 1 MB) or remove a QR image |
+| `GET/PUT/DELETE /api/admin/wallets/[id]/qr` | Admin: list, upload (raw PNG/JPG/WebP, max 1 MB; `?amount=500` for one amount, none for any amount; replaces the QR of the same amount) or remove (`?qr=<id>`, or all) QR images on Cloudinary |
 | `POST /api/sms/ingest` | Android app → server. Signed. Body `{ rawMessage, senderId, receivedAt, deviceId }` |
 | `GET /api/admin/overview` · `GET/PUT /api/admin/settings` · `POST /api/admin/simulate-sms` | Admin console data (lists: `q`, `page`, `smsQ`, `smsPage`, `limit`), runtime MFS number & TTL settings, and signed SMS simulator (basic-auth protected) |
 

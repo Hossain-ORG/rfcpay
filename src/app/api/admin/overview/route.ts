@@ -4,7 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { jsonError } from "@/lib/http";
 import { checkoutBrand } from "@/lib/payments/brand";
-import { qrUploadUrl } from "@/lib/payments/config";
+import { walletQrs } from "@/lib/payments/qr";
 import { BUCKET_FORMAT, DASH_PERIODS, bdDate, periodRange, type DashRow } from "@/lib/payments/dashboard";
 import { expireAllDue } from "@/lib/payments/matcher";
 import { MFS_METHODS } from "@/lib/payments/parser";
@@ -143,7 +143,7 @@ export async function GET(req: Request) {
         include: { website: { select: { id: true, name: true, domain: true, logoUrl: true } } },
       }),
       prisma.smsLog.findMany({ where: inRange, orderBy: { createdAt: "desc" }, take: 5 }),
-      prisma.qrImage.findMany({ select: { id: true, method: true, number: true } }),
+      prisma.qrImage.findMany({ select: { id: true, method: true, number: true, amount: true, url: true } }),
       checkoutBrand(null),
       prisma.payment.aggregate({ where: { status: "PENDING" }, _min: { expiresAt: true } }),
     ]);
@@ -154,7 +154,6 @@ export async function GET(req: Request) {
       return dto.websiteId ? { ...dto, websiteLogoUrl: dto.websiteLogoUrl || brand.logoUrl } : dto;
     };
 
-    const qrIds = new Map(qrImages.map((q) => [`${q.method}:${q.number}`, q.id]));
 
     const methodBreakdown = {
       bkash: { amount: "0.00", count: 0 },
@@ -177,10 +176,7 @@ export async function GET(req: Request) {
         smsTotal,
         nextExpiryAt: nextExpiry._min.expiresAt?.toISOString() ?? null,
         websites: websites.map(serializeWebsite),
-        wallets: wallets.map((w) => {
-          const qrId = qrIds.get(`${w.method}:${w.number}`);
-          return serializeWallet(w, qrId ? qrUploadUrl(qrId) : null);
-        }),
+        wallets: wallets.map((w) => serializeWallet(w, walletQrs(qrImages, w))),
         counts: Object.fromEntries(counts.map((c) => [c.status, c._count._all])),
         smsCounts: Object.fromEntries(smsCounts.map((c) => [c.status, c._count._all])),
         stats: {

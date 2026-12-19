@@ -47,7 +47,7 @@ export default async function PayPage({
       MFS_METHODS.map(async (method) => {
         const locked = method === payment.method ? payment.receiverNumber : null;
         const receiver = locked || (await resolveReceiverNumber(method, payment.websiteId));
-        return [method, { receiver, qr: receiver ? await qrImageFor(method, receiver) : null }] as const;
+        return [method, { receiver, qr: receiver ? await qrImageFor(method, receiver, payment.amount) : null }] as const;
       }),
     ),
   ) as PayChannels;

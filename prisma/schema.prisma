@@ -147,16 +147,21 @@ model WebhookDelivery {
   @@index([paymentId])
 }
 
-/// QR image of one receiver number. A re-upload gets a new id, so responses can be cached forever.
+/// QR image of one receiver number, stored on Cloudinary. `amount` null = shown for any amount without its own QR.
+/// A number has at most one QR per amount (enforced in code: NULL amounts would not collide in a unique index).
+/// Rows from before Cloudinary keep their bytes in `mime`/`data` and are served by /api/qr/[id].
 model QrImage {
   id        String        @id @default(cuid())
   method    PaymentMethod
   number    String        @db.VarChar(15)
-  mime      String
-  data      Bytes
+  amount    Decimal?      @db.Decimal(12, 2)
+  url       String?
+  publicId  String?
+  mime      String?
+  data      Bytes?
   createdAt DateTime      @default(now())
 
-  @@unique([method, number])
+  @@index([method, number])
 }
 
 /// Logo on the checkout page (at most one row). A re-upload gets a new id, so responses can be cached forever.
