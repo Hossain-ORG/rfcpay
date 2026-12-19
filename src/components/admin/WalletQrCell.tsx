@@ -25,8 +25,9 @@ export function WalletQrCell({ wallet, lang, onChanged }: { wallet: WalletDTO; l
   /** Amount of the upload the file picker is for: "" = any amount. */
   const uploadFor = useRef("");
   const [deleting, setDeleting] = useState<WalletQrDTO | null>(null);
+  /** A chosen file that would replace an existing QR, waiting for the admin to confirm. */
+  const [replacing, setReplacing] = useState<{ file: File; forAmount: string; old: WalletQrDTO; preview: string } | null>(null);
 
-  const anyAmount = qrs.find((q) => q.amount === null);
   const amountLabel = (q: { amount: string | null }) =>
     q.amount === null ? t("যেকোনো পরিমাণ", "Any amount") : `৳${q.amount.replace(/\.00$/, "")}`;
 
@@ -75,8 +76,23 @@ export function WalletQrCell({ wallet, lang, onChanged }: { wallet: WalletDTO; l
     pick(raw);
   }
 
-  async function upload(file: File) {
+  /** Same amount as a stored QR: "500" matches "500.00"; "" matches the any-amount QR. */
+  const existingFor = (forAmount: string) =>
+    qrs.find((q) => (forAmount ? q.amount !== null && Number(q.amount) === Number(forAmount) : q.amount === null));
+
+  function chosen(file: File) {
     const forAmount = uploadFor.current;
+    const old = existingFor(forAmount);
+    if (old) setReplacing({ file, forAmount, old, preview: URL.createObjectURL(file) });
+    else void upload(file, forAmount);
+  }
+
+  function closeReplace() {
+    if (replacing) URL.revokeObjectURL(replacing.preview);
+    setReplacing(null);
+  }
+
+  async function upload(file: File, forAmount: string) {
     const query = forAmount ? `?amount=${encodeURIComponent(forAmount)}` : "";
     if (await request("PUT", query, file)) {
       toast.success(t("QR সেভ হয়েছে।", "QR saved."));
@@ -116,7 +132,7 @@ export function WalletQrCell({ wallet, lang, onChanged }: { wallet: WalletDTO; l
         onChange={(e) => {
           const file = e.target.files?.[0];
           e.target.value = "";
-          if (file) void upload(file);
+          if (file) chosen(file);
         }}
       />
 
@@ -204,7 +220,7 @@ export function WalletQrCell({ wallet, lang, onChanged }: { wallet: WalletDTO; l
               <p className="text-xs text-muted-foreground">
                 {(() => {
                   const raw = amount.trim();
-                  const exists = raw ? qrs.some((q) => q.amount !== null && Number(q.amount) === Number(raw)) : !!anyAmount;
+                  const exists = !!existingFor(raw);
                   return exists
                     ? t("এই পরিমাণের QR আগে থেকেই আছে, নতুনটি সেটিকে বদলে দেবে।", "A QR for this amount exists; the new one replaces it.")
                     : t("PNG, JPG বা WebP ছবি।", "A PNG, JPG or WebP image.");
@@ -215,6 +231,44 @@ export function WalletQrCell({ wallet, lang, onChanged }: { wallet: WalletDTO; l
         </div>
 
         {/* Inside the QR modal so the dialogs nest: confirming does not close the list behind it. */}
+        <ConfirmModal
+          open={!!replacing}
+          onOpenChange={(o) => !o && closeReplace()}
+          title={t("QR কোড বদলাবেন?", "Replace QR code?")}
+          description={
+            replacing ? (
+              <span className="block space-y-3">
+                <span className="block">
+                  {t(
+                    `${wallet.number} নম্বরের "${amountLabel(replacing.old)}" QR কোড নতুন ছবি দিয়ে বদলে যাবে, পুরোনোটি স্থায়ীভাবে মুছে যাবে।`,
+                    `The "${amountLabel(replacing.old)}" QR code of ${wallet.number} is replaced by the new image; the old one is deleted for good.`,
+                  )}
+                </span>
+                <span className="flex items-center justify-center gap-4">
+                  {[
+                    [replacing.old.url, t("পুরোনো", "Old")],
+                    [replacing.preview, t("নতুন", "New")],
+                  ].map(([src, label]) => (
+                    <span key={label} className="flex flex-col items-center gap-1 text-xs">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={src} alt={label} className="h-24 w-24 rounded border bg-white object-contain p-1" />
+                      {label}
+                    </span>
+                  ))}
+                </span>
+              </span>
+            ) : (
+              ""
+            )
+          }
+          cancelLabel={t("বাতিল", "Cancel")}
+          confirmLabel={t("হ্যাঁ, বদলান", "Yes, Replace")}
+          loading={busy}
+          onConfirm={async () => {
+            if (replacing) await upload(replacing.file, replacing.forAmount);
+            closeReplace();
+          }}
+        />
         <ConfirmModal
           open={!!deleting}
           onOpenChange={(o) => !o && setDeleting(null)}
