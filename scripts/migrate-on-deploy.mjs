@@ -18,9 +18,26 @@ if (!process.env.DATABASE_URL) {
   process.exit(1);
 }
 
+/**
+ * `prisma migrate deploy` holds a Postgres advisory lock, which does not work through Neon's PgBouncer
+ * pooler: there it waits and fails with P1002 ("reached but timed out"). Migrate over the direct
+ * connection instead: DIRECT_URL if set, else DATABASE_URL with Neon's "-pooler" removed from the host.
+ */
+function migrationUrl() {
+  if (process.env.DIRECT_URL) return process.env.DIRECT_URL;
+  try {
+    const url = new URL(process.env.DATABASE_URL);
+    url.hostname = url.hostname.replace("-pooler.", ".");
+    return url.toString();
+  } catch {
+    return process.env.DATABASE_URL;
+  }
+}
+const env = { ...process.env, DATABASE_URL: migrationUrl() };
+
 // A sleeping Neon database can refuse the first connection.
 for (let attempt = 1; attempt <= 3; attempt++) {
-  const { status } = spawnSync("npx prisma migrate deploy", { stdio: "inherit", shell: true });
+  const { status } = spawnSync("npx prisma migrate deploy", { stdio: "inherit", shell: true, env });
   if (status === 0) process.exit(0);
   console.error(`[migrate] attempt ${attempt} of 3 failed`);
   if (attempt < 3) await sleep(5000);
