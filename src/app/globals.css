@@ -109,8 +109,9 @@ html.dark { background: var(--sb-page); }
   * { scrollbar-width: thin; scrollbar-color: var(--sb-thumb) transparent; }
 }
 
+/* Stacks: digits in Anek Bangla, then English letters in Nunito, then Bangla letters. */
 body {
-  font-family: var(--font-digits), var(--font-bn), "Hind Siliguri", var(--font-anek), "Anek Bangla", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-digits), var(--font-en), "Nunito", var(--font-bn), "Hind Siliguri", var(--font-anek), "Anek Bangla", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   background:
     radial-gradient(900px 420px at 15% -10%, rgba(79, 70, 229, 0.08), transparent 60%),
     radial-gradient(700px 380px at 90% -5%, rgba(226, 19, 110, 0.05), transparent 55%),
@@ -122,11 +123,11 @@ body {
 }
 
 .font-bn {
-  font-family: var(--font-digits), var(--font-bn), "Hind Siliguri", "Noto Sans Bengali", sans-serif;
+  font-family: var(--font-digits), var(--font-en), "Nunito", var(--font-bn), "Hind Siliguri", "Noto Sans Bengali", sans-serif;
 }
 
 .font-digits, .stat-value {
-  font-family: var(--font-digits), var(--font-anek), "Anek Bangla", sans-serif;
+  font-family: var(--font-digits), var(--font-en), "Nunito", var(--font-anek), "Anek Bangla", sans-serif;
   font-variant-numeric: tabular-nums;
 }
 

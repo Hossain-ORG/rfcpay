@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Anek_Bangla, Hind_Siliguri, JetBrains_Mono } from "next/font/google";
+import { Anek_Bangla, Hind_Siliguri, JetBrains_Mono, Nunito } from "next/font/google";
 import localFont from "next/font/local";
 import NextTopLoader from "nextjs-toploader";
 import { Toaster } from "sonner";
@@ -9,6 +9,14 @@ const hindSiliguri = Hind_Siliguri({
   subsets: ["bengali", "latin"],
   weight: ["400", "500", "600", "700"],
   variable: "--font-bn",
+  display: "swap",
+});
+
+// English letters. Latin only, so Bangla letters fall through to the Bangla fonts after it in the stacks.
+const nunito = Nunito({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700", "800"],
+  variable: "--font-en",
   display: "swap",
 });
 
@@ -49,7 +57,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="bn" className={`${hindSiliguri.variable} ${anekBangla.variable} ${mono.variable} ${anekDigits.variable}`} suppressHydrationWarning>
+    <html lang="bn" className={`${nunito.variable} ${hindSiliguri.variable} ${anekBangla.variable} ${mono.variable} ${anekDigits.variable}`} suppressHydrationWarning>
       <head>
         <script
           dangerouslySetInnerHTML={{
