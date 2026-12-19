@@ -35,6 +35,7 @@ import {
   Trash2,
   User,
   Wallet,
+  CheckCheck,
 } from "lucide-react";
 import { CONTACT_LABEL, ContactIcon } from "@/components/SupportLinks";
 import { ProviderLogo, ProviderPill } from "@/components/ProviderLogo";
@@ -48,8 +49,9 @@ import { SmsDetailsModal } from "@/components/admin/SmsDetailsModal";
 import { SupportContactsField, contactProblem } from "@/components/admin/SupportContactsField";
 import { TestOrderButton } from "@/components/admin/TestOrderButton";
 import { WalletQrCell } from "@/components/admin/WalletQrCell";
+import { NotificationsSection } from "@/components/admin/NotificationsSection";
 import { SectionScaffold, StatGlowGrid, type StatCardItem } from "@/components/admin/SectionScaffold";
-import { fmtDigits } from "@/lib/utils";
+import { cn, fmtDigits } from "@/lib/utils";
 import { AppModal, ConfirmModal } from "@/components/ui/app-modal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -84,7 +86,7 @@ import {
 } from "@/lib/payments/validation";
 
 type Method = "bkash" | "nagad" | "rocket";
-export type AdminTab = "dashboard" | "websites" | "wallets" | "transactions" | "sms" | "settings";
+export type AdminTab = "dashboard" | "websites" | "wallets" | "transactions" | "sms" | "settings" | "notifications";
 type Tab = AdminTab;
 
 const PAGE_SIZE = 10;
@@ -204,6 +206,7 @@ const ROUTE_FOR: Record<Tab, string> = {
   transactions: "/admin/payments",
   sms: "/admin/sms-logs",
   settings: "/admin/settings",
+  notifications: "/admin/notifications",
 };
 
 const PATH_TO_TAB: Record<string, Tab> = {
@@ -214,6 +217,7 @@ const PATH_TO_TAB: Record<string, Tab> = {
   "/admin/payments": "transactions",
   "/admin/sms-logs": "sms",
   "/admin/settings": "settings",
+  "/admin/notifications": "notifications",
 };
 
 type NotifType = "payment" | "sms" | "wallet" | "website" | "settings";
@@ -329,7 +333,10 @@ export default function AdminConsole({
   const resolvedTheme: "light" | "dark" = theme === "system" ? (systemDark ? "dark" : "light") : theme;
   const langRef = useRef(lang);
   langRef.current = lang;
-  const unreadCount = useMemo(() => notifications.filter((n) => !n.seen).length, [notifications]);
+  /** Unread in the database (the bell's list holds only the latest NOTIF_MAX). */
+  const [unreadCount, setUnreadCount] = useState(0);
+  /** Bumped when notifications arrive or are read, so the notifications page reloads. */
+  const [notifVersion, setNotifVersion] = useState(0);
 
   async function requestSystemNotif() {
     if (typeof window === "undefined" || !("Notification" in window)) {
@@ -367,7 +374,6 @@ export default function AdminConsole({
     | null
   >(null);
   const [deleting, setDeleting] = useState(false);
-  const [clearNotifOpen, setClearNotifOpen] = useState(false);
   const [detailsId, setDetailsId] = useState<string | null>(null);
   const [viewSms, setViewSms] = useState<SmsLogDTO | null>(null);
   const [copyingConfig, setCopyingConfig] = useState(false);
@@ -410,10 +416,11 @@ export default function AdminConsole({
   }, []);
 
   const loadNotifications = useCallback(() => {
-    fetch("/api/admin/notifications", { cache: "no-store" })
+    fetch(`/api/admin/notifications?pageSize=${NOTIF_MAX}`, { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (Array.isArray(d?.notifications)) setNotifications(d.notifications);
+        if (typeof d?.unreadCount === "number") setUnreadCount(d.unreadCount);
       })
       .catch(() => undefined);
   }, []);
@@ -632,6 +639,11 @@ export default function AdminConsole({
           if (prev.some((x) => x.id === item.id)) return prev;
           return [item, ...prev].slice(0, NOTIF_MAX);
         });
+        // The row is saved right after the event is sent: read the count and the notifications page back once it is.
+        setTimeout(() => {
+          loadNotifications();
+          setNotifVersion((v) => v + 1);
+        }, 500);
 
         playNotificationSound();
 
@@ -809,17 +821,17 @@ export default function AdminConsole({
     load();
   }
 
-  async function clearNotifications() {
-    setDeleting(true);
-    const ok = await fetch("/api/admin/notifications", { method: "DELETE" }).then((r) => r.ok, () => false);
-    setDeleting(false);
-    setClearNotifOpen(false);
-    if (ok) {
-      setNotifications([]);
-      toast.success(lang === "bn" ? "সব নোটিফিকেশন মুছে ফেলা হয়েছে।" : "All notifications deleted.");
-    } else {
-      toast.error(lang === "bn" ? "নোটিফিকেশন মুছে ফেলা যায়নি। আবার চেষ্টা করুন।" : "Could not delete notifications. Please try again.");
-    }
+  /** One notification by id, or all of them. Shown as read at once; the server follows. */
+  async function markNotificationsRead(id?: string) {
+    setNotifications((prev) => prev.map((n) => (n.seen || (id && n.id !== id) ? n : { ...n, seen: true })));
+    setUnreadCount((c) => (id ? Math.max(0, c - 1) : 0));
+    await fetch("/api/admin/notifications", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(id ? { id } : {}),
+    }).catch(() => undefined);
+    loadNotifications();
+    setNotifVersion((v) => v + 1);
   }
 
   async function confirmDelete() {
@@ -992,6 +1004,7 @@ export default function AdminConsole({
     { id: "sms", label: "SMS Logs", labelBn: "এসএমএস লগ", icon: <MessageSquareText className="h-4 w-4" />, badge: smsNotifCount },
     { id: "websites", label: "API Keys & Brands", labelBn: "এপিআই কী ও ব্র্যান্ড", icon: <KeyRound className="h-4 w-4" /> },
     { id: "settings", label: "Settings", labelBn: "সেটিংস", icon: <Settings className="h-4 w-4" /> },
+    { id: "notifications", label: "Notifications", labelBn: "নোটিফিকেশন", icon: <Bell className="h-4 w-4" />, badge: unreadCount },
   ];
 
   const activeNav = navItems.find((n) => n.id === tab);
@@ -1248,6 +1261,11 @@ export default function AdminConsole({
                   <span className="nav-icon-box">{item.icon}</span>
                   <span>{lang === "bn" ? item.labelBn : item.label}</span>
                 </span>
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span className="nav-badge font-digits bg-red-500/15 text-red-500 dark:bg-red-500/25 dark:text-red-300">
+                    {fmtDigits(item.badge > 99 ? "99+" : item.badge, lang)}
+                  </span>
+                )}
               </Link>
             ))}
           </nav>
@@ -1315,13 +1333,8 @@ export default function AdminConsole({
                 size="icon"
                 className="relative h-9 w-9 rounded-full"
                 onClick={() => {
-                  const next = !notifOpen;
-                  setNotifOpen(next);
+                  setNotifOpen(!notifOpen);
                   setProfileOpen(false);
-                  if (next && unreadCount > 0) {
-                    setNotifications((prev) => prev.map((n) => (n.seen ? n : { ...n, seen: true })));
-                    fetch("/api/admin/notifications", { method: "PATCH" }).catch(() => undefined);
-                  }
                 }}
                 title={lang === "bn" ? "নোটিফিকেশন" : "Notifications"}
                 aria-label={lang === "bn" ? "নোটিফিকেশন" : "Notifications"}
@@ -1355,16 +1368,14 @@ export default function AdminConsole({
                           {lang === "bn" ? "সিস্টেম অ্যালার্ট চালু" : "Enable Alerts"}
                         </button>
                       )}
-                      {notifications.length > 0 && (
+                      {unreadCount > 0 && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setNotifOpen(false);
-                            setClearNotifOpen(true);
-                          }}
-                          className="rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          onClick={() => void markNotificationsRead()}
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[#0a7cff] transition-colors hover:bg-[#0a7cff]/10"
                         >
-                          {lang === "bn" ? "মুছুন" : "Clear"}
+                          <CheckCheck className="h-3.5 w-3.5" />
+                          {lang === "bn" ? "সব পড়া হয়েছে" : "Mark all as read"}
                         </button>
                       )}
                     </div>
@@ -1381,11 +1392,21 @@ export default function AdminConsole({
                           key={n.id}
                           type="button"
                           onClick={() => {
+                            if (!n.seen) void markNotificationsRead(n.id);
                             setNotifOpen(false);
                             router.push(n.href);
                           }}
-                          className="flex w-full items-start gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-accent/70"
+                          className={cn(
+                            "relative flex w-full items-start gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-accent/70",
+                            !n.seen && "bg-[#0a7cff]/[0.06]",
+                          )}
                         >
+                          {!n.seen && (
+                            <span
+                              className="absolute right-3.5 top-3.5 h-2 w-2 rounded-full bg-[#0a7cff]"
+                              aria-label={lang === "bn" ? "পড়া হয়নি" : "Unread"}
+                            />
+                          )}
                           <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#0a7cff]/10 text-[#0a7cff]">
                             {n.type === "payment" ? (
                               <ReceiptText className="h-4 w-4" />
@@ -1400,7 +1421,7 @@ export default function AdminConsole({
                             )}
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-xs font-semibold text-foreground">
+                            <span className={cn("block truncate pr-4 text-xs text-foreground", n.seen ? "font-medium" : "font-bold")}>
                               {lang === "bn" ? n.titleBn : n.titleEn}
                             </span>
                             <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
@@ -1413,6 +1434,18 @@ export default function AdminConsole({
                         </button>
                       ))
                     )}
+                  </div>
+                  <div className="border-t px-3.5 py-2 text-center">
+                    <Link
+                      href="/admin/notifications"
+                      onClick={() => setNotifOpen(false)}
+                      className="text-xs font-semibold text-[#0a7cff] hover:underline"
+                    >
+                      {lang === "bn" ? "সব নোটিফিকেশন দেখুন" : "View all notifications"}
+                    </Link>
+                    <div className="mt-0.5 text-[10px] text-muted-foreground">
+                      {lang === "bn" ? "নোটিফিকেশন ৯০ দিন পর নিজে থেকেই মুছে যায়।" : "Notifications are removed automatically after 90 days."}
+                    </div>
                   </div>
                 </div>
               )}
@@ -2848,6 +2881,10 @@ export default function AdminConsole({
           )}
 
           {/* ══════════════════ TAB: SETTINGS ══════════════════ */}
+          {tab === "notifications" && (
+            <NotificationsSection lang={lang} version={notifVersion} markRead={markNotificationsRead} />
+          )}
+
           {tab === "settings" && (
             <div className="space-y-6">
               <div className="flex flex-wrap items-end justify-between gap-4">
@@ -3256,20 +3293,6 @@ export default function AdminConsole({
         onConfirm={confirmDelete}
       />
 
-      <ConfirmModal
-        open={clearNotifOpen}
-        onOpenChange={setClearNotifOpen}
-        title={lang === "bn" ? "সব নোটিফিকেশন মুছে ফেলবেন?" : "Delete all notifications?"}
-        description={
-          lang === "bn"
-            ? "তালিকার সব নোটিফিকেশন স্থায়ীভাবে মুছে যাবে। লেনদেন ও এসএমএস লগ আগের মতোই থাকবে।"
-            : "Every notification is removed for good. Payments and SMS logs are not affected."
-        }
-        cancelLabel={lang === "bn" ? "বাতিল" : "Cancel"}
-        confirmLabel={lang === "bn" ? "হ্যাঁ, মুছুন" : "Yes, Delete"}
-        loading={deleting}
-        onConfirm={clearNotifications}
-      />
     </div>
   );
 }
