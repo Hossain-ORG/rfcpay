@@ -134,8 +134,16 @@ cd android
 ./gradlew testDebugUnitTest assembleDebug   # app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The debug build allows `http://` for tests on your own network. For real use, make a signed release with Android Studio
-(**Build → Generate Signed App Bundle or APK**). It accepts only `https://`. Keep the keystore: updates need the same one.
+The debug build allows `http://` for tests on your own network. For real use, build the signed release; it accepts only `https://`:
+
+```bash
+cd android
+./gradlew assembleRelease   # app/build/outputs/apk/release/app-release.apk
+```
+
+It is signed with `android/release.jks`, whose passwords are in `android/keystore.properties` (`storeFile`, `storePassword`,
+`keyAlias`, `keyPassword`). Neither is in git. Keep a backup of both: an update installs over the old app only when it is
+signed with the same key. Without `keystore.properties` the release APK comes out unsigned.
 
 ## Layout
 
