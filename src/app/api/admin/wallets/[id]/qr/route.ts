@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import type { MfsWallet } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
-import { CloudinaryNotConfiguredError, deleteImages, uploadImage } from "@/lib/cloudinary";
+import { CloudinaryError, CloudinaryNotConfiguredError, deleteImages, uploadImage } from "@/lib/cloudinary";
 import { jsonError } from "@/lib/http";
 import { readImage } from "@/lib/payments/images";
 import { walletQrs } from "@/lib/payments/qr";
@@ -51,7 +51,8 @@ export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }
     const wallet = await findWallet(ctx);
     const { method, number } = wallet;
     const amount = amountParam(req);
-    const image = await readImage(req);
+    // No size limit here: the file goes to Cloudinary, which refuses what its plan does not allow.
+    const image = await readImage(req, Infinity);
     if (image instanceof NextResponse) return image;
 
     const { url, publicId } = await uploadImage(image);
@@ -66,6 +67,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }
     return NextResponse.json({ ok: true, qrs: await listQrs(wallet) });
   } catch (e) {
     if (e instanceof CloudinaryNotConfiguredError) return NextResponse.json({ error: e.message }, { status: 503 });
+    if (e instanceof CloudinaryError) return NextResponse.json({ error: e.message }, { status: 502 });
     return jsonError(e);
   }
 }

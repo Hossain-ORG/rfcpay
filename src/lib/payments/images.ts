@@ -15,12 +15,15 @@ function imageMime(b: Buffer): string | null {
   return null;
 }
 
-/** Reads an image sent as the raw request body, or returns the error response to send back. */
-export async function readImage(req: Request): Promise<ImageFile | NextResponse> {
+/**
+ * Reads an image sent as the raw request body, or returns the error response to send back.
+ * `maxBytes` defaults to 1 MB (images kept in the database); pass Infinity for no limit of our own.
+ */
+export async function readImage(req: Request, maxBytes = MAX_BYTES): Promise<ImageFile | NextResponse> {
   const tooLarge = () => NextResponse.json({ error: "Image must be smaller than 1 MB." }, { status: 413 });
-  if (Number(req.headers.get("content-length")) > MAX_BYTES) return tooLarge();
+  if (Number(req.headers.get("content-length")) > maxBytes) return tooLarge();
   const data = Buffer.from(await req.arrayBuffer());
-  if (data.length > MAX_BYTES) return tooLarge();
+  if (data.length > maxBytes) return tooLarge();
   const mime = imageMime(data);
   if (!mime) return NextResponse.json({ error: "Upload a PNG, JPG or WebP image." }, { status: 415 });
   return { mime, data };

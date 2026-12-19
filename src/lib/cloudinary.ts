@@ -15,6 +15,9 @@ export class CloudinaryNotConfiguredError extends Error {
   }
 }
 
+/** Cloudinary refused the request, e.g. a file larger than the plan allows. The message says why. */
+export class CloudinaryError extends Error {}
+
 function config(): CloudinaryConfig {
   const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
   const apiKey = process.env.CLOUDINARY_API_KEY?.trim();
@@ -46,7 +49,7 @@ async function call(action: "upload" | "destroy", params: Record<string, string>
     body: form,
   });
   const data = (await res.json().catch(() => ({}))) as { error?: { message?: string } } & Record<string, unknown>;
-  if (!res.ok) throw new Error(`Cloudinary ${action} failed: ${data.error?.message ?? `HTTP ${res.status}`}`);
+  if (!res.ok) throw new CloudinaryError(`Cloudinary ${action} failed: ${data.error?.message ?? `HTTP ${res.status}`}`);
   return data;
 }
 

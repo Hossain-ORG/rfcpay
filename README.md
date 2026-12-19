@@ -49,7 +49,7 @@ pass `X-Forwarded-For` and keep `proxy_buffering off` for the `/events` routes.
 | `POST /api/admin/payments` | Admin: open a test order `{ amount }`; the method and sender number are picked on the checkout page (**Payments → Test order**). No webhook is sent. |
 | `GET/PUT /api/admin/settings/brand` · `PUT/DELETE /api/admin/settings/logo` | Admin: name, logo and support contacts (phone, WhatsApp, Telegram, email, Messenger) on the checkout page. A website's own name, logo and support contacts (added with its API key) win: if it has any contact, only those are shown. |
 | `GET/POST /api/admin/websites` · `PATCH/DELETE …/[id]` · `POST …/[id]/secret` | Admin: API keys. `PATCH` changes only the fields you send (`""` clears one); `secret` makes a new webhook secret and the old one stops working at once. |
-| `GET/PUT/DELETE /api/admin/wallets/[id]/qr` | Admin: list, upload (raw PNG/JPG/WebP, max 1 MB; `?amount=500` for one amount, none for any amount; replaces the QR of the same amount) or remove (`?qr=<id>`, or all) QR images on Cloudinary |
+| `GET/PUT/DELETE /api/admin/wallets/[id]/qr` | Admin: list, upload (raw PNG/JPG/WebP, no size limit of its own; `?amount=500` for one amount, none for any amount; replaces the QR of the same amount) or remove (`?qr=<id>`, or all) QR images on Cloudinary |
 | `POST /api/sms/ingest` | Android app → server. Signed. Body `{ rawMessage, senderId, receivedAt, deviceId }` |
 | `GET /api/admin/overview` · `GET/PUT /api/admin/settings` · `POST /api/admin/simulate-sms` | Admin console data (lists: `q`, `page`, `smsQ`, `smsPage`, `limit`), runtime MFS number & TTL settings, and signed SMS simulator (basic-auth protected) |
 

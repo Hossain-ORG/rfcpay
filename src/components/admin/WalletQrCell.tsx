@@ -9,8 +9,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { WalletDTO, WalletQrDTO } from "@/lib/payments/serialize";
 
-const MAX_BYTES = 1024 * 1024;
-
 /**
  * QR images of one wallet. A wallet can have one QR for any amount and one per exact amount:
  * at checkout the QR for the payment's amount shows, otherwise the one for any amount.
@@ -78,10 +76,6 @@ export function WalletQrCell({ wallet, lang, onChanged }: { wallet: WalletDTO; l
   }
 
   async function upload(file: File) {
-    if (file.size > MAX_BYTES) {
-      toast.error(t("ছবি ১ MB-এর কম হতে হবে।", "Image must be smaller than 1 MB."));
-      return;
-    }
     const forAmount = uploadFor.current;
     const query = forAmount ? `?amount=${encodeURIComponent(forAmount)}` : "";
     if (await request("PUT", query, file)) {
@@ -199,7 +193,7 @@ export function WalletQrCell({ wallet, lang, onChanged }: { wallet: WalletDTO; l
                 }}
                 className="font-digits"
               />
-              <Button type="button" disabled={busy} onClick={pickNew} className="shrink-0">
+              <Button type="button" disabled={busy} onClick={pickNew} className="h-10 shrink-0 rounded-xl">
                 <ImagePlus className="h-4 w-4" />
                 {busy ? t("আপলোড হচ্ছে…", "Uploading…") : t("ছবি বাছুন", "Choose image")}
               </Button>
@@ -213,7 +207,7 @@ export function WalletQrCell({ wallet, lang, onChanged }: { wallet: WalletDTO; l
                   const exists = raw ? qrs.some((q) => q.amount !== null && Number(q.amount) === Number(raw)) : !!anyAmount;
                   return exists
                     ? t("এই পরিমাণের QR আগে থেকেই আছে, নতুনটি সেটিকে বদলে দেবে।", "A QR for this amount exists; the new one replaces it.")
-                    : t("PNG, JPG বা WebP, ১ MB-এর কম।", "PNG, JPG or WebP, under 1 MB.");
+                    : t("PNG, JPG বা WebP ছবি।", "A PNG, JPG or WebP image.");
                 })()}
               </p>
             )}
